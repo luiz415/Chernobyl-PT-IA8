@@ -433,6 +433,34 @@ service cloud.firestore {
     match /userNotificationPrefs/{userId} {
       allow read, write: if isAuth() && request.auth.uid == userId;
     }
+    // ── Telegram: códigos de vinculação de USO ÚNICO ───────────────────────
+    // O app gera um código aleatório (16-64 chars) e o grava aqui com o
+    // PRÓPRIO uid e validade curta; o webhook do bot (Admin SDK) o consome
+    // numa transação e o apaga. NINGUÉM lê esta coleção pelo cliente — o
+    // código só existe no dispositivo que o gerou e no deep link do Telegram.
+    // O delete pelo dono permite descartar um código ao gerar outro.
+    match /telegramLinkCodes/{code} {
+      allow create: if isAuth()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAtMs is number
+        && request.resource.data.expiresAtMs is number
+        && request.resource.data.expiresAtMs > request.time.toMillis()
+        && request.resource.data.expiresAtMs <= request.time.toMillis() + 15 * 60 * 1000
+        && code.size() >= 16
+        && code.size() <= 64;
+      allow read, update: if false;
+      allow delete: if isAuth() && resource.data.uid == request.auth.uid;
+    }
+    // ── Telegram: vínculo uid ↔ chat_id (gravado SÓ pelo backend) ──────────
+    // A associação nasce exclusivamente no webhook (Admin SDK) a partir do
+    // código acima — o cliente NUNCA cria/edita o vínculo (nem o próprio):
+    // impede forjar chat_id de terceiros. O dono apenas LÊ o próprio status
+    // (UI "Telegram vinculado") e pode APAGAR (desvincular pelo app, efeito
+    // imediato no watcher). Vínculos de outros usuários são invisíveis.
+    match /telegramLinks/{userId} {
+      allow read, delete: if isAuth() && request.auth.uid == userId;
+      allow create, update: if false;
+    }
     // ── Marcadores anti-reenvio das Cloud Functions (idempotência) ─────────
     // Coleção interna do backend — os watchers gravam aqui "este evento já foi
     // notificado para este usuário". Nenhum cliente tem acesso (Admin SDK

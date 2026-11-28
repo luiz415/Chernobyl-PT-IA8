@@ -65,3 +65,12 @@ export { presenceCleanup } from "./presenceCleanup.js";
 // o trigger revalida o papel no backend e faz o fan-out em lotes para a
 // coleção `notifications` com ids determinísticos (sem duplicação em retry).
 export { customNotify } from "./customNotify.js";
+// ── Integração Telegram (130ª) ──────────────────────────────────────────────
+// O watcher de encerramento do Bazaar VOLTOU ao backend, agora com dois
+// canais: documento `notifications` (listener + push FCM) e Telegram (bot
+// @ChernobylPTBot) — é o que entrega o alerta no CELULAR com o app fechado.
+// O webhook recebe /start (vinculação por código de uso único, consumido em
+// transação) e /stop (desvincular). Segredos: TELEGRAM_BOT_TOKEN e
+// TELEGRAM_WEBHOOK_SECRET (Secret Manager — nunca no código).
+export { bazaarEndingWatch } from "./bazaarEndingWatch.js";
+export { telegramWebhook } from "./telegramBot.js";

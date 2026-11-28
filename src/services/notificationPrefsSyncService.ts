@@ -26,6 +26,7 @@ import { readBazarNotifyMinutes, readBazarTimezoneOffsetMinutes } from "../utils
 //     bazaarNotifyMinutes: 3,                  // antecedência (1-60)
 //     bazaarTimezoneOffsetMinutes: -180,       // fuso do Bazaar
 //     ptReminder30/15/5: boolean,              // janelas do lembrete de PT
+//     telegramEnabled: boolean,                // alertas de leilão no Telegram
 //     updatedAt
 //   }
 //
@@ -42,6 +43,8 @@ export interface CloudNotificationPrefs {
   ptReminder30: boolean;
   ptReminder15: boolean;
   ptReminder5: boolean;
+  /** Alertas de leilão pelo TELEGRAM (130ª) — só age para quem tem vínculo. */
+  telegramEnabled: boolean;
 }
 
 function readLegacyToggle(storageKey: string): boolean {
@@ -65,6 +68,10 @@ export function readLocalNotificationPrefs(): CloudNotificationPrefs {
     ptReminder30: readLegacyToggle("notif_pt_30"),
     ptReminder15: readLegacyToggle("notif_pt_15"),
     ptReminder5: readLegacyToggle("notif_pt_5"),
+    // Mesma semântica dos demais toggles: ausência = ligado. A chave é a de
+    // telegramLinkService (TELEGRAM_ENABLED_STORAGE_KEY) — literal aqui para
+    // não criar import circular entre os dois services.
+    telegramEnabled: readLegacyToggle("notif_telegram_enabled"),
   };
 }
 

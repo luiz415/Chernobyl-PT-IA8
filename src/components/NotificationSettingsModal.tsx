@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BellRing, X, Lock, Search, RotateCcw, AlertTriangle } from "lucide-react";
+import { BellRing, X, Lock, Search, RotateCcw, AlertTriangle, Send } from "lucide-react";
 import {
   NOTIFICATION_CHANNELS,
   getVisibleCategories,
@@ -12,6 +12,15 @@ import type { NotificationPreferenceItem } from "../utils/notificationPreference
 import { useAuth } from "../context/AuthContext";
 import { syncNotificationPrefsToCloud } from "../services/notificationPrefsSyncService";
 import { ensurePushRegistration } from "../services/pushNotificationService";
+import {
+  beginTelegramLink,
+  readTelegramAlertsEnabled,
+  unlinkTelegram,
+  watchTelegramLink,
+  writeTelegramAlertsEnabled,
+  type TelegramLinkInfo,
+} from "../services/telegramLinkService";
+import { openExternalUrl } from "../utils/openExternal";
 
 // ============================================================================
 // CONFIGURAR NOTIFICAÇÕES
@@ -125,6 +134,72 @@ export default function NotificationSettingsModal({
     };
   }, []);
   const [search, setSearch] = useState("");
+
+  // ── NOTIFICAÇÕES DO TELEGRAM (130ª) ─────────────────────────────────────
+  // O vínculo mora em `telegramLinks/{uid}` (gravado SÓ pelo backend via
+  // webhook do bot); aqui apenas observamos o status, geramos o código de
+  // vinculação e permitimos desvincular/ligar-desligar os alertas.
+  const [telegramLink, setTelegramLink] = useState<TelegramLinkInfo | null>(null);
+  const [telegramEnabled, setTelegramEnabled] = useState(true);
+  /** true entre "Vincular" e a confirmação chegar pelo onSnapshot. */
+  const [telegramPending, setTelegramPending] = useState(false);
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramError, setTelegramError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const uid = currentUser?.uid || "";
+    setTelegramEnabled(readTelegramAlertsEnabled());
+    setTelegramError("");
+    if (!uid) {
+      setTelegramLink(null);
+      return;
+    }
+    const unsubscribe = watchTelegramLink(uid, info => {
+      setTelegramLink(info);
+      // Vinculou com sucesso (ou já estava): o aviso "aguardando" some.
+      if (info) setTelegramPending(false);
+    });
+    return unsubscribe;
+  }, [open, currentUser?.uid]);
+
+  async function handleTelegramLink() {
+    const uid = currentUser?.uid || "";
+    if (!uid || telegramBusy) return;
+    setTelegramBusy(true);
+    setTelegramError("");
+    try {
+      const { url } = await beginTelegramLink(uid);
+      // Abre o Telegram (app/navegador) já na conversa com o bot, com o
+      // código no /start — no Electron vai pelo navegador padrão do SO.
+      openExternalUrl(url);
+      setTelegramPending(true);
+    } catch {
+      setTelegramError("Não foi possível gerar o código de vinculação. Tente novamente.");
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
+
+  async function handleTelegramUnlink() {
+    const uid = currentUser?.uid || "";
+    if (!uid || telegramBusy) return;
+    setTelegramBusy(true);
+    setTelegramError("");
+    try {
+      await unlinkTelegram(uid);
+      setTelegramPending(false);
+    } catch {
+      setTelegramError("Não foi possível desvincular agora. Tente novamente.");
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
+
+  function setTelegramAlerts(value: boolean) {
+    setTelegramEnabled(value);
+    writeTelegramAlertsEnabled(value, currentUser?.uid || "");
+  }
 
   const groups = useMemo(() => getVisibleCategories(isBoss, isElectron), [isBoss, isElectron]);
   const visibleItems = useMemo(() => getVisiblePreferences(isBoss, isElectron), [isBoss, isElectron]);
@@ -305,6 +380,90 @@ export default function NotificationSettingsModal({
               )}
             </div>
           </div>
+
+          {/* ── NOTIFICAÇÕES DO TELEGRAM ────────────────────────────────────
+              Canal independente do navegador: o bot @ChernobylPTBot entrega o
+              alerta de encerramento dos leilões "Tenho Interesse" direto no
+              app do Telegram do celular — sem permissão de notificação, sem
+              PWA, com o app fechado. */}
+          {currentUser?.uid && (
+            <div className="rounded-lg border border-[var(--th-line)]/40 bg-white/[0.02] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-[var(--th-line)]/30 bg-white/[0.02] flex items-center gap-1.5">
+                <Send size={11} className="text-sky-300 flex-shrink-0" />
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-300">Notificações do Telegram</span>
+              </div>
+              <div className="px-3 py-2 space-y-2">
+                {telegramLink ? (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 flex-shrink-0" />
+                          <span className="text-[11px] font-bold text-emerald-300">Telegram vinculado</span>
+                          {telegramLink.username && (
+                            <span className="text-[10px] text-slate-500 truncate">@{telegramLink.username}</span>
+                          )}
+                        </span>
+                        <p className="text-[10px] leading-snug text-slate-500">
+                          Alertas de encerramento dos leilões com "Tenho Interesse" chegam no seu Telegram, mesmo com o app fechado.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={telegramBusy}
+                        onClick={handleTelegramUnlink}
+                        className="flex-shrink-0 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-red-300 hover:bg-red-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Desvincular
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.03]">
+                      <div className="min-w-0">
+                        <span className="block text-[11px] font-bold text-slate-200">Alertas de leilão no Telegram</span>
+                        <p className="text-[10px] leading-snug text-slate-500">
+                          A antecedência é a mesma configurada no Painel Bazaar ("Notificar com X min antes").
+                        </p>
+                      </div>
+                      <Switch
+                        id="telegram-alerts"
+                        checked={telegramEnabled}
+                        onChange={setTelegramAlerts}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="block text-[11px] font-bold text-slate-200">Receba os alertas no celular</span>
+                      <p className="text-[10px] leading-snug text-slate-500">
+                        Vincule sua conta ao bot <strong className="text-slate-400">@ChernobylPTBot</strong> e receba o aviso de encerramento dos leilões com "Tenho Interesse" direto no Telegram — sem depender do navegador.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={telegramBusy}
+                      onClick={handleTelegramLink}
+                      className="flex-shrink-0 inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-sky-300 hover:bg-sky-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Send size={9} />
+                      Vincular Telegram
+                    </button>
+                  </div>
+                )}
+                {telegramPending && !telegramLink && (
+                  <div className="flex items-start gap-2 rounded border border-sky-500/20 bg-sky-500/[0.06] px-2 py-1.5">
+                    <AlertTriangle size={12} className="flex-shrink-0 mt-px text-sky-300" />
+                    <p className="text-[10px] leading-snug text-sky-200/90">
+                      Toque em <strong>INICIAR</strong> na conversa com o bot que acabou de abrir. O código vale por 10 minutos — assim que confirmar, o status muda aqui sozinho.
+                    </p>
+                  </div>
+                )}
+                {telegramError && (
+                  <p className="text-[10px] leading-snug text-red-300">{telegramError}</p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ── CATEGORIAS ──────────────────────────────────────────────────
               `getVisibleCategories` já removeu as categorias sem item visível,
