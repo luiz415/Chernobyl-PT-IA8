@@ -27,6 +27,7 @@ import { readBazarNotifyMinutes, readBazarTimezoneOffsetMinutes } from "../utils
 //     bazaarTimezoneOffsetMinutes: -180,       // fuso do Bazaar
 //     ptReminder30/15/5: boolean,              // janelas do lembrete de PT
 //     telegramEnabled: boolean,                // alertas de leilão no Telegram
+//     telegramNotifyMinutes: 5,                // antecedência EXCLUSIVA (1-60)
 //     updatedAt
 //   }
 //
@@ -45,6 +46,11 @@ export interface CloudNotificationPrefs {
   ptReminder5: boolean;
   /** Alertas de leilão pelo TELEGRAM (130ª) — só age para quem tem vínculo. */
   telegramEnabled: boolean;
+  /**
+   * Antecedência EXCLUSIVA do Telegram em minutos (131ª) — INDEPENDENTE de
+   * `bazaarNotifyMinutes`: alterar uma nunca altera a outra. 1-60, padrão 5.
+   */
+  telegramNotifyMinutes: number;
 }
 
 function readLegacyToggle(storageKey: string): boolean {
@@ -53,6 +59,25 @@ function readLegacyToggle(storageKey: string): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Antecedência exclusiva do Telegram (espelho de clampTelegramNotifyMinutes
+ * do backend: 1-60, padrão 5 — sem zero: desligar o canal é o toggle
+ * `telegramEnabled`). A chave é a de telegramLinkService
+ * (TELEGRAM_NOTIFY_MINUTES_STORAGE_KEY) — literal aqui pelo mesmo motivo de
+ * `notif_telegram_enabled`: evitar import circular entre os dois services.
+ */
+function readTelegramNotifyMinutesLocal(): number {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem("notif_telegram_notify_minutes");
+  } catch {
+    return 5;
+  }
+  const parsed = Number(raw);
+  if (raw === null || raw === "" || !Number.isFinite(parsed)) return 5;
+  return Math.min(60, Math.max(1, Math.round(parsed)));
 }
 
 /** Lê as preferências ATUAIS deste dispositivo (fonte: localStorage). */
@@ -72,6 +97,7 @@ export function readLocalNotificationPrefs(): CloudNotificationPrefs {
     // telegramLinkService (TELEGRAM_ENABLED_STORAGE_KEY) — literal aqui para
     // não criar import circular entre os dois services.
     telegramEnabled: readLegacyToggle("notif_telegram_enabled"),
+    telegramNotifyMinutes: readTelegramNotifyMinutesLocal(),
   };
 }
 

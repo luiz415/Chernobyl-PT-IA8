@@ -1281,10 +1281,14 @@ export function hasManualTotalKk(result: BazaarItemsCharacterResult): boolean {
 // ============================================================================
 // "TENHO INTERESSE" DO PAINEL DE ITENS — 100% LOCAL (localStorage, por uid)
 // ----------------------------------------------------------------------------
-// Requisito explícito da funcionalidade: o interesse deste painel NÃO passa
-// pelo Firestore em NENHUMA hipótese (nem registro, nem atualização, nem
-// sincronização). O formato é um simples array de ids de leilão marcados
-// pelo usuário neste dispositivo.
+// Requisito explícito da funcionalidade: o REGISTRO de interesse deste painel
+// não passa pelo Firestore (nem atualização, nem sincronização) — é um
+// simples array de ids de leilão marcados pelo usuário neste dispositivo.
+// EXCEÇÃO ÚNICA (131ª, pedido explícito): para o alerta de encerramento
+// chegar PELO TELEGRAM com o app fechado, o painel espelha as linhas de
+// interesse abertas em `bazaarItemsWatch/{uid}` (doc único, Boss-only,
+// debounce + hash — ver bazaarTelegramWatchService). Os registros em si
+// continuam locais e NENHUMA outra funcionalidade passou a depender da rede.
 // ============================================================================
 
 function itemsInterestsKey(uid: string): string {

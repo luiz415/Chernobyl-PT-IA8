@@ -5,11 +5,17 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import {
   BAZAAR_NOTIFY_MINUTES_MAX,
   DEFAULT_TIMEZONE_OFFSET_MINUTES,
+  DEFAULT_ENDING_ID_PREFIX,
+  ITEMS_ENDING_ID_PREFIX,
+  buildTelegramEndingMessage,
+  endingDocMarkerId,
   normalizeEndingMs,
   planBazaarEndingWork,
   telegramMarkerBlocksSend,
+  telegramMarkerId,
   type EndingNotificationPlan,
   type EndingTelegramPlan,
+  type QuestState,
   type TelegramMarkerState,
   type WatchCharacter,
   type WatchUserPrefs,
@@ -24,38 +30,42 @@ if (getApps().length === 0) {
 // WATCHER DE ENCERRAMENTO DO BAZAAR — alertas com o APP FECHADO (celular).
 // ============================================================================
 //
-// Sucessor do plano aprovado na 129ª/130ª demanda: uma varredura por minuto
-// (mesmo modelo do scheduledPtReminderWatch) cobre o caso que o agendador
-// LOCAL do dispositivo não alcança — app/navegador fechados no celular.
-//
 // DOIS CANAIS INDEPENDENTES por usuário/leilão (falha em um nunca cala o outro):
 //   1. Documento `notifications/{bazaar_ending_...}` → listener (app aberto)
-//      + push FCM (notificationPushTrigger). O id é o MESMO do alerta local
-//      do dispositivo: quem chegar primeiro "vence" e o dedup por id do
-//      centro/SW mantém UMA exibição por evento.
+//      + push FCM (notificationPushTrigger). Janela = antecedência do PAINEL
+//      (`bazaarNotifyMinutes`). O id é o MESMO do alerta local do
+//      dispositivo: quem chegar primeiro "vence" e o dedup por id mantém
+//      UMA exibição por evento.
 //   2. Telegram (sendMessage ao chat vinculado em `telegramLinks/{uid}`) —
-//      entrega garantida no celular sem permissão de navegador/PWA.
+//      janela = antecedência EXCLUSIVA (`telegramNotifyMinutes`, 131ª),
+//      INDEPENDENTE da do painel; mensagem com Valor dos Itens (RC
+//      personalizado do PRÓPRIO usuário) e quests SW/SG/GB.
+//
+// DUAS ORIGENS (131ª):
+//   • QUESTS (lista oficial): interesses do agregado `bazaarInterests/current`
+//     cruzados com `bazaar/current` (quests embutidas na publicação; o RC vem
+//     de `bazaarItemValues/{uid}` — persistência do modal "Ver", lida SÓ para
+//     quem tem envio devido neste tick).
+//   • ITENS ("Personagens com Itens", EXCLUSIVO DO BOSS): espelho por dono em
+//     `bazaarItemsWatch/{uid}` (gravado pelo próprio painel, Rules só Boss),
+//     já com RC/quests resolvidos por linha. Canal doc/FCM DESLIGADO de
+//     propósito: `notifications` é legível por qualquer usuário aprovado —
+//     dados da guia restrita saem SÓ pelo Telegram (1:1 com o dono).
 //
 // IDEMPOTÊNCIA (marcadores em `notifyState`, Admin SDK apenas):
-//   • canal 1: `bazaar_ending_{leilao}_{fim}_{uid}` — existe = já tratado
-//     (o doc em si é criado com create-if-absent: nunca sobrescreve um doc
-//     criado pelo alerta local, e o marcador impede recriação depois que o
-//     usuário lê/apaga a notificação);
-//   • canal 2: `bazaar_ending_tg_{...}` com status/attempts — "sent" nunca
-//     repete; erro transitório (429/5xx/rede) vira "retry" e o próximo tick
-//     tenta de novo (máx. 5 tentativas, sempre ANTES do fim do leilão); o
-//     claim é feito por TRANSAÇÃO (execuções simultâneas não duplicam).
-//   • Ambos começam com `bazaar_ending_` de propósito: a limpeza por prefixo
-//     da rotação diária (bazaarListCleanup) apaga os dois canais juntos.
+//   • doc:      `bazaar_ending_{leilao}_{fim}_{uid}` — existe = tratado;
+//   • telegram: `bazaar_ending_tg_...` / `bazaar_items_ending_tg_...` com
+//     status/attempts — "sent" nunca repete; erro transitório (429/5xx/rede)
+//     vira "retry" (máx. 5, sempre ANTES do fim); claim por TRANSAÇÃO.
+//   • Os prefixos caem na limpeza por rotação do bazaarListCleanup.
 //
-// INTERESSE REMOVIDO / LEILÃO ENCERRADO: o agregado `bazaarInterests/current`
-// e a lista `bazaar/current` são relidos A CADA tick — interesse desmarcado
-// ou leilão fora da janela simplesmente não geram plano; leilão já encerrado
-// NUNCA dispara (nem atrasado), inclusive na janela entre o plano e o envio.
+// INTERESSE REMOVIDO / LEILÃO ENCERRADO: agregado/lista/espelho relidos A
+// CADA tick — interesse desmarcado ou leilão encerrado nunca disparam,
+// inclusive na janela entre o plano e o envio.
 //
-// CUSTO: 2 leituras fixas/minuto + leituras pontuais (prefs/vínculos/
-// marcadores) SÓ para leilões a ≤61 min do fim com interesse — dentro da
-// franquia gratuita do Firestore; Cloud Scheduler: 4º job do projeto.
+// CUSTO: 3 leituras fixas/minuto (interesses + lista + espelho de itens) +
+// leituras pontuais (prefs/vínculos/marcadores/valores) SÓ para leilões a
+// ≤61 min do fim com interesse — dentro da franquia gratuita do Firestore.
 // ============================================================================
 
 const firestore = getFirestore();
@@ -68,6 +78,10 @@ const PREFS_COLLECTION = "userNotificationPrefs";
 const LINKS_COLLECTION = "telegramLinks";
 const NOTIFY_STATE_COLLECTION = "notifyState";
 const NOTIFICATIONS_COLLECTION = "notifications";
+/** Espelho por dono da guia "Personagens com Itens" (Rules: só Boss). */
+const ITEMS_WATCH_COLLECTION = "bazaarItemsWatch";
+/** Valor dos Itens (RC) persistido do modal "Ver" — um doc por usuário. */
+const ITEM_VALUES_COLLECTION = "bazaarItemValues";
 
 /** URL pública do app (hosting do projeto chernobyl-pt) — botão da mensagem. */
 const APP_URL = "https://chernobyl-pt.web.app";
@@ -107,6 +121,12 @@ function interestedUidsFrom(byAuction: unknown): Record<string, string[]> {
   return result;
 }
 
+/** true/false/null preservados; qualquer outra coisa → undefined ("—"). */
+function toQuestState(value: unknown): QuestState {
+  if (value === true || value === false || value === null) return value;
+  return undefined;
+}
+
 function toWatchCharacter(raw: unknown): WatchCharacter {
   const data = record(raw);
   return {
@@ -119,6 +139,12 @@ function toWatchCharacter(raw: unknown): WatchCharacter {
       ? null
       : Number(data.auctionEndTs),
     url: String(data.url || ""),
+    soulwarCompleted: toQuestState(data.soulwarCompleted),
+    sanguineCompleted: toQuestState(data.sanguineCompleted),
+    cryptCompleted: toQuestState(data.cryptCompleted),
+    itemsValueRc: typeof data.itemsValueRc === "number" && Number.isFinite(data.itemsValueRc)
+      ? Number(data.itemsValueRc)
+      : null,
   };
 }
 
@@ -132,6 +158,10 @@ function toWatchPrefs(raw: unknown): WatchUserPrefs {
     notifyMinutes: data.bazaarNotifyMinutes === undefined || data.bazaarNotifyMinutes === null
       ? null
       : Number(data.bazaarNotifyMinutes),
+    // Antecedência EXCLUSIVA do Telegram (131ª) — ausente → padrão 5.
+    telegramNotifyMinutes: data.telegramNotifyMinutes === undefined || data.telegramNotifyMinutes === null
+      ? null
+      : Number(data.telegramNotifyMinutes),
     bazaarEndingEnabled: typeEnabled.bazaar_interest_ending !== false,
     telegramEnabled: data.telegramEnabled !== false,
     timezoneOffsetMinutes: Number.isFinite(tz) ? tz : DEFAULT_TIMEZONE_OFFSET_MINUTES,
@@ -244,11 +274,25 @@ async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string
     }
     if (!(await claimTelegramMarker(plan, nowMs))) continue;
 
+    // Texto montado AQUI (após o claim): o plano carrega os dados crus e o
+    // RC personalizado já resolvido para o destinatário.
+    const message = buildTelegramEndingMessage({
+      name: plan.name,
+      level: plan.level,
+      vocation: plan.vocation,
+      server: plan.server,
+      notifyMinutes: plan.notifyMinutes,
+      endTimeLabel: plan.endTimeLabel,
+      auctionUrl: plan.auctionUrl,
+      appUrl: APP_URL,
+      itemsValueRc: plan.itemsValueRc,
+      questStates: plan.questStates,
+    });
     const result = await sendTelegramMessage({
       botToken,
       chatId: plan.chatId,
-      text: plan.text,
-      replyMarkup: plan.replyMarkup,
+      text: message.text,
+      replyMarkup: message.replyMarkup,
     });
 
     if (result.ok) {
@@ -291,6 +335,13 @@ async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string
   return sent;
 }
 
+/** Linha do espelho de itens dentro da janela e com id válido. */
+function isItemsRowCandidate(row: WatchCharacter, nowMs: number): boolean {
+  if (!row.id) return false;
+  const endMs = normalizeEndingMs(row.auctionEndTs);
+  return endMs > nowMs && endMs - nowMs <= MAX_WINDOW_MS;
+}
+
 export const bazaarEndingWatch = onSchedule(
   {
     schedule: "every 1 minutes",
@@ -300,44 +351,56 @@ export const bazaarEndingWatch = onSchedule(
   async () => {
     const nowMs = Date.now();
 
-    // 1. Interesses agregados — sem interesse, nada a fazer (1 leitura).
-    const interestsSnap = await firestore.collection(INTERESTS_COLLECTION).doc(INTERESTS_DOC).get();
-    if (!interestsSnap.exists) return;
-    const interestsData = record(interestsSnap.data());
-    const interestedUidsByAuction = interestedUidsFrom(interestsData.byAuction);
-    if (Object.keys(interestedUidsByAuction).length === 0) return;
+    // 1. Fontes fixas do tick (3 leituras): interesses agregados (quests),
+    //    lista oficial e espelhos da guia de itens (um doc por Boss).
+    const [interestsSnap, bazaarSnap, itemsWatchSnap] = await Promise.all([
+      firestore.collection(INTERESTS_COLLECTION).doc(INTERESTS_DOC).get(),
+      firestore.collection(BAZAAR_COLLECTION).doc(BAZAAR_CURRENT_DOC).get(),
+      firestore.collection(ITEMS_WATCH_COLLECTION).get(),
+    ]);
 
-    // 2. Lista oficial — horários de encerramento (1 leitura).
-    const bazaarSnap = await firestore.collection(BAZAAR_COLLECTION).doc(BAZAAR_CURRENT_DOC).get();
-    if (!bazaarSnap.exists) return;
-    const bazaarData = record(bazaarSnap.data());
+    // ── Origem QUESTS: candidatos do agregado × lista oficial ──────────────
+    const interestsData = record(interestsSnap.exists ? interestsSnap.data() : undefined);
+    const interestedUidsByAuction = interestsSnap.exists
+      ? interestedUidsFrom(interestsData.byAuction)
+      : {};
+    const bazaarData = record(bazaarSnap.exists ? bazaarSnap.data() : undefined);
     // Interesses de outra versão da lista são resíduo de rotação em curso —
     // nunca cruzar versões (o id de leilão só tem sentido dentro da versão).
     const listVersion = String(bazaarData.version || "");
     const interestsVersion = String(interestsData.bazaarVersion || "");
-    if (!listVersion || listVersion !== interestsVersion) return;
-
-    const allCharacters = Array.isArray(bazaarData.characters)
+    const questsActive = bazaarSnap.exists && !!listVersion && listVersion === interestsVersion
+      && Object.keys(interestedUidsByAuction).length > 0;
+    const allCharacters = questsActive && Array.isArray(bazaarData.characters)
       ? (bazaarData.characters as unknown[]).map(toWatchCharacter)
       : [];
-
-    // 3. Candidatos: leilão com interesse E fim dentro da janela máxima.
-    const candidates = allCharacters.filter(character => {
+    const questCandidates = allCharacters.filter(character => {
       if (!character.id || !interestedUidsByAuction[character.id]) return false;
       const endMs = normalizeEndingMs(character.auctionEndTs);
       return endMs > nowMs && endMs - nowMs <= MAX_WINDOW_MS;
     });
-    if (candidates.length === 0) return;
 
-    // 4. Prefs + vínculos SÓ dos usuários interessados nos candidatos.
-    const uids = Array.from(new Set(
-      candidates.flatMap(character => interestedUidsByAuction[character.id] || []),
-    ));
-    const prefsRefs = uids.map(uid => firestore.collection(PREFS_COLLECTION).doc(uid));
-    const linkRefs = uids.map(uid => firestore.collection(LINKS_COLLECTION).doc(uid));
+    // ── Origem ITENS: espelho por dono (linhas já na janela) ────────────────
+    const itemsMirrors: { ownerUid: string; rows: WatchCharacter[] }[] = [];
+    itemsWatchSnap.docs.forEach(docSnap => {
+      const ownerUid = String(docSnap.id || "").trim();
+      if (!ownerUid) return;
+      const rows = (Array.isArray(record(docSnap.data()).rows) ? (record(docSnap.data()).rows as unknown[]) : [])
+        .map(toWatchCharacter)
+        .filter(row => isItemsRowCandidate(row, nowMs));
+      if (rows.length > 0) itemsMirrors.push({ ownerUid, rows });
+    });
+
+    if (questCandidates.length === 0 && itemsMirrors.length === 0) return;
+
+    // 2. Prefs + vínculos SÓ dos usuários envolvidos neste tick.
+    const uids = Array.from(new Set([
+      ...questCandidates.flatMap(character => interestedUidsByAuction[character.id] || []),
+      ...itemsMirrors.map(mirror => mirror.ownerUid),
+    ]));
     const [prefsSnaps, linkSnaps] = await Promise.all([
-      getAllChunked(prefsRefs),
-      getAllChunked(linkRefs),
+      getAllChunked(uids.map(uid => firestore.collection(PREFS_COLLECTION).doc(uid))),
+      getAllChunked(uids.map(uid => firestore.collection(LINKS_COLLECTION).doc(uid))),
     ]);
     const prefsByUid: Record<string, WatchUserPrefs | undefined> = {};
     prefsSnaps.forEach(snap => {
@@ -350,13 +413,19 @@ export const bazaarEndingWatch = onSchedule(
       if (chatId) telegramChatIdByUid[snap.id] = chatId;
     });
 
-    // 5. Marcadores dos dois canais para os pares candidatos (leitura pontual).
+    // 3. Marcadores dos canais para os pares candidatos (leitura pontual).
     const markerIds: string[] = [];
-    candidates.forEach(character => {
+    questCandidates.forEach(character => {
       const endMs = normalizeEndingMs(character.auctionEndTs);
       (interestedUidsByAuction[character.id] || []).forEach(uid => {
-        markerIds.push(`bazaar_ending_${character.id}_${endMs}_${uid}`);
-        markerIds.push(`bazaar_ending_tg_${character.id}_${endMs}_${uid}`);
+        markerIds.push(endingDocMarkerId(character.id, endMs, uid));
+        markerIds.push(telegramMarkerId(character.id, endMs, uid));
+      });
+    });
+    itemsMirrors.forEach(mirror => {
+      mirror.rows.forEach(row => {
+        const endMs = normalizeEndingMs(row.auctionEndTs);
+        markerIds.push(telegramMarkerId(row.id, endMs, mirror.ownerUid, ITEMS_ENDING_ID_PREFIX));
       });
     });
     const markerSnaps = await getAllChunked(
@@ -366,25 +435,71 @@ export const bazaarEndingWatch = onSchedule(
     const telegramMarkerStateById: Record<string, TelegramMarkerState | undefined> = {};
     markerSnaps.forEach(snap => {
       if (!snap.exists) return;
-      if (snap.id.startsWith("bazaar_ending_tg_")) {
+      // Marcadores de Telegram carregam "tg_" logo após o prefixo do canal
+      // de origem; os demais são do canal doc.
+      if (snap.id.startsWith(`${DEFAULT_ENDING_ID_PREFIX}tg_`)
+        || snap.id.startsWith(`${ITEMS_ENDING_ID_PREFIX}tg_`)) {
         telegramMarkerStateById[snap.id] = toMarkerState(snap.data());
       } else {
         existingDocMarkerIds.add(snap.id);
       }
     });
 
-    // 6. Decisão pura (janela/preferências/canais) + execução.
-    const { notificationPlans, telegramPlans } = planBazaarEndingWork({
+    // 4. Decisão pura — QUESTS (dois canais) + ITENS (só Telegram).
+    const questsPlan = planBazaarEndingWork({
       nowMs,
-      characters: candidates,
+      characters: questCandidates,
       interestedUidsByAuction,
       prefsByUid,
       telegramChatIdByUid,
       existingDocMarkerIds,
       telegramMarkerStateById,
       appUrl: APP_URL,
+      idPrefix: DEFAULT_ENDING_ID_PREFIX,
     });
+    const itemsTelegramPlans: EndingTelegramPlan[] = itemsMirrors.flatMap(mirror =>
+      planBazaarEndingWork({
+        nowMs,
+        characters: mirror.rows,
+        interestedUidsByAuction: Object.fromEntries(mirror.rows.map(row => [row.id, [mirror.ownerUid]])),
+        prefsByUid,
+        telegramChatIdByUid,
+        existingDocMarkerIds,
+        telegramMarkerStateById,
+        appUrl: APP_URL,
+        idPrefix: ITEMS_ENDING_ID_PREFIX,
+        // Dados da guia restrita ao Boss NUNCA viram docs em `notifications`
+        // (coleção legível por qualquer usuário aprovado) — só Telegram.
+        createNotificationDocs: false,
+      }).telegramPlans,
+    );
+
+    const notificationPlans = questsPlan.notificationPlans;
+    let telegramPlans = [...questsPlan.telegramPlans, ...itemsTelegramPlans];
     if (notificationPlans.length === 0 && telegramPlans.length === 0) return;
+
+    // 5. "Valor dos Itens" (RC) do canal de QUESTS: doc `bazaarItemValues`
+    //    do PRÓPRIO destinatário, lido SÓ para quem tem envio devido agora
+    //    (o canal de itens já traz o RC resolvido no espelho).
+    const questValueUids = Array.from(new Set(questsPlan.telegramPlans.map(plan => plan.userId)));
+    if (questValueUids.length > 0) {
+      const valueSnaps = await getAllChunked(
+        questValueUids.map(uid => firestore.collection(ITEM_VALUES_COLLECTION).doc(uid)),
+      );
+      const valuesByUid: Record<string, Record<string, unknown>> = {};
+      valueSnaps.forEach(snap => {
+        if (snap.exists) valuesByUid[snap.id] = record(record(snap.data()).values);
+      });
+      telegramPlans = telegramPlans.map(plan => {
+        if (!questsPlan.telegramPlans.includes(plan)) return plan;
+        const entry = record(valuesByUid[plan.userId]?.[plan.auctionId]);
+        const rc = Number(entry.rc);
+        return {
+          ...plan,
+          itemsValueRc: Number.isFinite(rc) && entry.rc !== null && entry.rc !== undefined ? rc : null,
+        };
+      });
+    }
 
     const createdDocs = await commitNotificationPlans(notificationPlans, nowMs);
 
@@ -401,7 +516,8 @@ export const bazaarEndingWatch = onSchedule(
     }
 
     logger.info("Bazaar watch: alertas de encerramento processados", {
-      candidates: candidates.length,
+      questCandidates: questCandidates.length,
+      itemsMirrors: itemsMirrors.length,
       notificationsCreated: createdDocs,
       telegramPlanned: telegramPlans.length,
       telegramSent: sentTelegram,

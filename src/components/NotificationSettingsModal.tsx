@@ -13,11 +13,16 @@ import { useAuth } from "../context/AuthContext";
 import { syncNotificationPrefsToCloud } from "../services/notificationPrefsSyncService";
 import { ensurePushRegistration } from "../services/pushNotificationService";
 import {
+  TELEGRAM_NOTIFY_MINUTES_MAX,
+  TELEGRAM_NOTIFY_MINUTES_MIN,
   beginTelegramLink,
+  clampTelegramNotifyMinutes,
   readTelegramAlertsEnabled,
+  readTelegramNotifyMinutes,
   unlinkTelegram,
   watchTelegramLink,
   writeTelegramAlertsEnabled,
+  writeTelegramNotifyMinutes,
   type TelegramLinkInfo,
 } from "../services/telegramLinkService";
 import { openExternalUrl } from "../utils/openExternal";
@@ -145,11 +150,18 @@ export default function NotificationSettingsModal({
   const [telegramPending, setTelegramPending] = useState(false);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState("");
+  /**
+   * Antecedência EXCLUSIVA do Telegram (131ª) — campo de texto livre
+   * enquanto digita; o clamp (1-60) e a gravação (local + espelho no
+   * Firestore) acontecem SÓ no commit (blur/Enter), nunca por tecla.
+   */
+  const [telegramMinutesInput, setTelegramMinutesInput] = useState(String(readTelegramNotifyMinutes()));
 
   useEffect(() => {
     if (!open) return;
     const uid = currentUser?.uid || "";
     setTelegramEnabled(readTelegramAlertsEnabled());
+    setTelegramMinutesInput(String(readTelegramNotifyMinutes()));
     setTelegramError("");
     if (!uid) {
       setTelegramLink(null);
@@ -199,6 +211,17 @@ export default function NotificationSettingsModal({
   function setTelegramAlerts(value: boolean) {
     setTelegramEnabled(value);
     writeTelegramAlertsEnabled(value, currentUser?.uid || "");
+  }
+
+  /** Commit da antecedência do Telegram (blur/Enter): clampa, grava e espelha. */
+  function commitTelegramMinutes() {
+    const minutes = clampTelegramNotifyMinutes(Number(telegramMinutesInput));
+    setTelegramMinutesInput(String(minutes));
+    // Grava SOMENTE a chave do Telegram — a antecedência do Painel Bazaar
+    // (`rubinot_bazaar_filters.notifyBeforeMinutes`) não é tocada nunca.
+    if (minutes !== readTelegramNotifyMinutes()) {
+      writeTelegramNotifyMinutes(minutes, currentUser?.uid || "");
+    }
   }
 
   const groups = useMemo(() => getVisibleCategories(isBoss, isElectron), [isBoss, isElectron]);
@@ -421,7 +444,7 @@ export default function NotificationSettingsModal({
                       <div className="min-w-0">
                         <span className="block text-[11px] font-bold text-slate-200">Alertas de leilão no Telegram</span>
                         <p className="text-[10px] leading-snug text-slate-500">
-                          A antecedência é a mesma configurada no Painel Bazaar ("Notificar com X min antes").
+                          Encerramento dos leilões "Tenho Interesse" e, para o Boss, dos personagens com itens marcados.
                         </p>
                       </div>
                       <Switch
@@ -430,6 +453,33 @@ export default function NotificationSettingsModal({
                         onChange={setTelegramAlerts}
                       />
                     </div>
+                    {telegramEnabled && (
+                      <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.03]">
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-bold text-slate-200">Antecedência do Telegram</span>
+                          <p className="text-[10px] leading-snug text-slate-500">
+                            Exclusiva deste canal — não altera (nem segue) a antecedência do Painel Bazaar.
+                          </p>
+                        </div>
+                        <label className="flex-shrink-0 flex items-center gap-1.5 text-[10px] text-slate-400">
+                          <input
+                            type="number"
+                            min={TELEGRAM_NOTIFY_MINUTES_MIN}
+                            max={TELEGRAM_NOTIFY_MINUTES_MAX}
+                            step={1}
+                            value={telegramMinutesInput}
+                            onChange={event => setTelegramMinutesInput(event.target.value)}
+                            onBlur={commitTelegramMinutes}
+                            onKeyDown={event => {
+                              if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                            }}
+                            className="w-14 rounded border border-[var(--th-line)]/50 bg-black/30 px-1.5 py-1 text-center text-[11px] font-bold text-slate-200 outline-none focus:border-sky-500/60"
+                            aria-label="Antecedência do Telegram em minutos"
+                          />
+                          min antes
+                        </label>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="flex items-center justify-between gap-3">

@@ -34,6 +34,21 @@ export function formatBazarNotifyTitle(minutes: number): string {
   return `Leilão encerrando em ${safe} ${safe === 1 ? "minuto" : "minutos"}`;
 }
 
+// ── Antecedência EXCLUSIVA do Telegram (131ª) ───────────────────────────────
+// Independente da antecedência do Painel Bazaar (`bazaarNotifyMinutes`, que
+// segue governando alerta local + canal doc/FCM). Alterar uma NUNCA altera a
+// outra. Sem valor sincronizado → padrão 5 min. Faixa 1–60 (desligar o canal
+// é papel do toggle `telegramEnabled`, não de um zero mágico).
+export const TELEGRAM_NOTIFY_MINUTES_MIN = 1;
+export const TELEGRAM_NOTIFY_MINUTES_MAX = 60;
+export const TELEGRAM_NOTIFY_MINUTES_DEFAULT = 5;
+
+export function clampTelegramNotifyMinutes(value: unknown): number {
+  const numeric = Math.round(Number(value));
+  if (!Number.isFinite(numeric)) return TELEGRAM_NOTIFY_MINUTES_DEFAULT;
+  return Math.min(TELEGRAM_NOTIFY_MINUTES_MAX, Math.max(TELEGRAM_NOTIFY_MINUTES_MIN, numeric));
+}
+
 /** Normaliza o encerramento para MILISSEGUNDOS (aceita segundos ou ms). */
 export function normalizeEndingMs(value: unknown): number {
   const numeric = Number(value);
@@ -51,9 +66,19 @@ export function formatEndingHourMinute(auctionEndMs: number, offsetMinutes: numb
 
 // ── Ids determinísticos (idempotência entre canais e execuções) ─────────────
 
+/**
+ * Prefixos por CANAL DE ORIGEM (mesma convenção do agendador local):
+ *   • quests (lista oficial): `bazaar_ending_` — id colide de propósito com
+ *     o alerta local (dedup único por evento);
+ *   • itens ("Personagens com Itens", Boss): `bazaar_items_ending_` — o
+ *     MESMO prefixo que o canal local de itens usa, pela mesma razão.
+ */
+export const DEFAULT_ENDING_ID_PREFIX = "bazaar_ending_";
+export const ITEMS_ENDING_ID_PREFIX = "bazaar_items_ending_";
+
 /** Id do documento `notifications` — MESMA convenção do alerta local. */
-export function endingNotificationId(auctionId: string, auctionEndMs: number, uid: string): string {
-  return `bazaar_ending_${auctionId}_${auctionEndMs}_${uid}`;
+export function endingNotificationId(auctionId: string, auctionEndMs: number, uid: string, idPrefix: string = DEFAULT_ENDING_ID_PREFIX): string {
+  return `${idPrefix}${auctionId}_${auctionEndMs}_${uid}`;
 }
 
 /**
@@ -61,18 +86,19 @@ export function endingNotificationId(auctionId: string, auctionEndMs: number, ui
  * Igual ao id do documento: o prefixo `bazaar_ending_` garante que a limpeza
  * por rotação da lista (bazaarListCleanup) o apague junto.
  */
-export function endingDocMarkerId(auctionId: string, auctionEndMs: number, uid: string): string {
-  return endingNotificationId(auctionId, auctionEndMs, uid);
+export function endingDocMarkerId(auctionId: string, auctionEndMs: number, uid: string, idPrefix: string = DEFAULT_ENDING_ID_PREFIX): string {
+  return endingNotificationId(auctionId, auctionEndMs, uid, idPrefix);
 }
 
 /**
  * Marcador `notifyState` do canal TELEGRAM — separado do canal FCM/doc para
- * que uma falha em um canal nunca bloqueie o outro. Também começa com
- * `bazaar_ending_` de propósito: a limpeza por prefixo da rotação diária
- * (bazaarListCleanup) remove os dois canais sem precisar de query nova.
+ * que uma falha em um canal nunca bloqueie o outro. Mantém o prefixo do
+ * canal de origem (`bazaar_ending_`/`bazaar_items_ending_`) de propósito: a
+ * limpeza por prefixo da rotação diária (bazaarListCleanup) remove tudo
+ * sem precisar de query nova.
  */
-export function telegramMarkerId(auctionId: string, auctionEndMs: number, uid: string): string {
-  return `bazaar_ending_tg_${auctionId}_${auctionEndMs}_${uid}`;
+export function telegramMarkerId(auctionId: string, auctionEndMs: number, uid: string, idPrefix: string = DEFAULT_ENDING_ID_PREFIX): string {
+  return `${idPrefix}tg_${auctionId}_${auctionEndMs}_${uid}`;
 }
 
 // ── Mensagem do Telegram (parse_mode HTML) ──────────────────────────────────
@@ -89,6 +115,52 @@ export interface TelegramInlineKeyboard {
   inline_keyboard: { text: string; url: string }[][];
 }
 
+// ── Quests SW/SG/GB e Valor dos Itens na mensagem (131ª) ────────────────────
+
+/**
+ * Estado de quest — MESMA semântica da tabela do painel (128ª):
+ * true = CONCLUÍDA (indisponível p/ farmar), false = DISPONÍVEL,
+ * null/undefined = sem dado conclusivo ("?" / "—" na tabela).
+ */
+export type QuestState = boolean | null | undefined;
+
+export interface QuestStates {
+  soulwar: QuestState;
+  sanguine: QuestState;
+  crypt: QuestState;
+}
+
+/**
+ * Emoji por estado: 🟢 disponível, 🔴 indisponível (concluída), ⚪ sem dado.
+ * O "sem dado" NUNCA vira 🟢/🔴 — a mensagem respeita exatamente o estado
+ * registrado, como a coluna da tabela (que mostra "?" em vez de presumir).
+ */
+export function questStateEmoji(state: QuestState): string {
+  if (state === true) return "🔴";
+  if (state === false) return "🟢";
+  return "⚪";
+}
+
+/** Linha "SW 🟢 | SG 🔴 | GB ⚪" (GB = The Roost of the Graveborn). */
+export function formatQuestStatesLine(states: QuestStates | undefined): string {
+  const sw = questStateEmoji(states?.soulwar);
+  const sg = questStateEmoji(states?.sanguine);
+  const gb = questStateEmoji(states?.crypt);
+  return `SW ${sw} | SG ${sg} | GB ${gb}`;
+}
+
+/**
+ * RC inteiro no formato pt-BR ("4.533 RC") — espelho de formatItemRcText
+ * (utils/itemSale.ts). Sem valor persistido/cotação → "—" (nunca inventa
+ * valor global nem de outro usuário).
+ */
+export function formatRcLabel(rc: number | null | undefined): string {
+  const value = Number(rc);
+  if (!Number.isFinite(value) || value < 0 || rc === null || rc === undefined) return "—";
+  const rounded = Math.floor(value);
+  return `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ".")} RC`;
+}
+
 export interface TelegramEndingMessageInput {
   name: string;
   level: number;
@@ -102,6 +174,14 @@ export interface TelegramEndingMessageInput {
   auctionUrl: string;
   /** Link do app (Painel Bazaar). */
   appUrl: string;
+  /**
+   * Valor dos Itens em RC — EXCLUSIVAMENTE o total personalizado pelo
+   * PRÓPRIO usuário (modal "Ver" persistido / consulta de itens do Boss).
+   * null/undefined → "—" (nunca o valor global nem o de outro usuário).
+   */
+  itemsValueRc?: number | null;
+  /** Estados SW/SG/GB registrados para o personagem. */
+  questStates?: QuestStates;
 }
 
 /** Só URLs https são aceitas em botões inline do Telegram. */
@@ -128,6 +208,8 @@ export function buildTelegramEndingMessage(input: TelegramEndingMessageInput): {
     `<b>Level:</b> ${Number.isFinite(level) && level > 0 ? level : "—"}`,
     `<b>Vocação:</b> ${escapeTelegramHtml(input.vocation || "—")}`,
     `<b>Servidor:</b> ${escapeTelegramHtml(input.server || "—")}`,
+    `<b>Valor dos Itens:</b> ${escapeTelegramHtml(formatRcLabel(input.itemsValueRc))}`,
+    `<b>Quests:</b> ${formatQuestStatesLine(input.questStates)}`,
     "",
     `⏰ <b>Encerra em ${minutesLabel}!</b>`,
     `🕒 Horário de encerramento: ${escapeTelegramHtml(input.endTimeLabel)}`,
@@ -152,11 +234,26 @@ export interface WatchCharacter {
   server: string;
   auctionEndTs: number | null;
   url: string;
+  /** Estados SW/SG/GB embutidos (lista oficial ou espelho de itens). */
+  soulwarCompleted?: QuestState;
+  sanguineCompleted?: QuestState;
+  cryptCompleted?: QuestState;
+  /**
+   * Valor dos Itens (RC) JÁ RESOLVIDO para o destinatário — presente apenas
+   * no canal de ITENS (o espelho é por usuário). No canal de quests o valor
+   * é por usuário (bazaarItemValues) e o chamador o injeta no plano depois.
+   */
+  itemsValueRc?: number | null;
 }
 
 export interface WatchUserPrefs {
   /** `bazaarNotifyMinutes` espelhado (null/undefined = nunca sincronizado). */
   notifyMinutes: number | null | undefined;
+  /**
+   * `telegramNotifyMinutes` espelhado — antecedência EXCLUSIVA do Telegram
+   * (131ª), independente da do Painel Bazaar. null/undefined = padrão 5.
+   */
+  telegramNotifyMinutes: number | null | undefined;
   /** `typeEnabled.bazaar_interest_ending` (default ON). */
   bazaarEndingEnabled: boolean;
   /** `telegramEnabled` (default ON — só vale para quem tem vínculo). */
@@ -210,14 +307,29 @@ export interface EndingNotificationPlan {
   status: "pending";
 }
 
+/**
+ * Plano de envio do Telegram com os DADOS CRUS do alerta — o texto final é
+ * montado pelo chamador (buildTelegramEndingMessage) DEPOIS de resolver o
+ * "Valor dos Itens" do destinatário (canal de quests: doc bazaarItemValues
+ * do próprio usuário, lido só para quem tem envio devido — economia).
+ */
 export interface EndingTelegramPlan {
   markerId: string;
   userId: string;
   chatId: string;
   auctionId: string;
   auctionEndMs: number;
-  text: string;
-  replyMarkup: TelegramInlineKeyboard;
+  name: string;
+  level: number;
+  vocation: string;
+  server: string;
+  auctionUrl: string;
+  /** Antecedência EXCLUSIVA do Telegram usada na janela/na mensagem. */
+  notifyMinutes: number;
+  endTimeLabel: string;
+  questStates: QuestStates;
+  /** RC resolvido no plano (canal de itens) ou null (quests → chamador). */
+  itemsValueRc: number | null;
 }
 
 export interface PlanBazaarEndingInput {
@@ -233,6 +345,17 @@ export interface PlanBazaarEndingInput {
   /** Estado dos marcadores do canal Telegram (decisão de retry). */
   telegramMarkerStateById: Record<string, TelegramMarkerState | undefined>;
   appUrl: string;
+  /**
+   * Prefixo do canal de ORIGEM: `bazaar_ending_` (quests, padrão) ou
+   * `bazaar_items_ending_` (Personagens com Itens).
+   */
+  idPrefix?: string;
+  /**
+   * false = canal doc/FCM DESLIGADO (canal de itens: os dados são restritos
+   * ao Boss e a coleção `notifications` é legível por qualquer usuário
+   * aprovado — itens saem SÓ pelo Telegram, que é 1:1 com o dono).
+   */
+  createNotificationDocs?: boolean;
 }
 
 export interface PlanBazaarEndingResult {
@@ -245,12 +368,14 @@ export interface PlanBazaarEndingResult {
  *
  * Regras por usuário (mesmas do alerta local do dispositivo):
  *   • leilão com interesse do usuário, ainda ABERTO (fim > agora);
- *   • janela: `fim − agora ≤ antecedência` (antecedência do PRÓPRIO usuário,
- *     espelhada em userNotificationPrefs; 0 = desativado; sem doc = padrão 3);
- *   • tipo `bazaar_interest_ending` ligado (default ON);
- *   • canal FCM/doc: pula se o marcador do doc já existe (create-if-absent);
- *   • canal Telegram: exige vínculo + `telegramEnabled` + marcador liberado
- *     (inexistente ou em retry com tentativas sobrando).
+ *   • canal FCM/doc: janela pela antecedência do PAINEL BAZAAR
+ *     (`bazaarNotifyMinutes`; 0 = desativado; sem doc = padrão 3) e pula se
+ *     o marcador do doc já existe (create-if-absent);
+ *   • canal Telegram: janela pela antecedência EXCLUSIVA DO TELEGRAM
+ *     (`telegramNotifyMinutes`; sem valor = padrão 5) — INDEPENDENTE da do
+ *     painel; exige vínculo + `telegramEnabled` + marcador liberado
+ *     (inexistente ou em retry com tentativas sobrando);
+ *   • tipo `bazaar_interest_ending` ligado (default ON) vale para os dois.
  *
  * Interesse removido/leilão fora da lista nunca chegam aqui: o chamador
  * monta `interestedUidsByAuction` a partir do agregado ATUAL a cada tick.
@@ -258,6 +383,8 @@ export interface PlanBazaarEndingResult {
 export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEndingResult {
   const notificationPlans: EndingNotificationPlan[] = [];
   const telegramPlans: EndingTelegramPlan[] = [];
+  const idPrefix = input.idPrefix || DEFAULT_ENDING_ID_PREFIX;
+  const docChannelEnabled = input.createNotificationDocs !== false;
 
   (input.characters || []).forEach(character => {
     const auctionId = String(character?.id || "").trim();
@@ -273,13 +400,6 @@ export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEn
       const uid = String(rawUid || "").trim();
       if (!uid) return;
       const prefs = input.prefsByUid[uid];
-      const minutes = clampNotifyMinutes(
-        prefs && prefs.notifyMinutes !== null && prefs.notifyMinutes !== undefined
-          ? prefs.notifyMinutes
-          : BAZAAR_NOTIFY_MINUTES_DEFAULT,
-      );
-      if (minutes <= 0) return; // 0 = desativado (mesma regra do local)
-      if (msUntilEnd > minutes * 60 * 1000) return; // fora da janela DESTE usuário
       if (prefs && prefs.bazaarEndingEnabled === false) return; // tipo desligado
 
       const offset = prefs && Number.isFinite(prefs.timezoneOffsetMinutes)
@@ -290,48 +410,64 @@ export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEn
       const server = String(character?.server || "—");
       const url = String(character?.url || "");
 
-      // ── Canal 1: documento `notifications` → listener (app aberto) + FCM ──
-      const docMarkerId = endingDocMarkerId(auctionId, auctionEndMs, uid);
-      if (!input.existingDocMarkerIds.has(docMarkerId)) {
-        notificationPlans.push({
-          notificationId: endingNotificationId(auctionId, auctionEndMs, uid),
-          markerId: docMarkerId,
-          userId: uid,
-          type: "bazaar_interest_ending",
-          title: formatBazarNotifyTitle(minutes),
-          body: `${name} — ${server} — Encerra às ${endTimeLabel}`,
-          createdAt: input.nowMs,
-          scheduledTime: auctionEndMs,
-          auctionId,
-          url,
-          status: "pending",
-        });
+      // ── Canal 1: doc `notifications` → listener + FCM (janela do PAINEL) ──
+      const bazaarMinutes = clampNotifyMinutes(
+        prefs && prefs.notifyMinutes !== null && prefs.notifyMinutes !== undefined
+          ? prefs.notifyMinutes
+          : BAZAAR_NOTIFY_MINUTES_DEFAULT,
+      );
+      if (docChannelEnabled && bazaarMinutes > 0 && msUntilEnd <= bazaarMinutes * 60 * 1000) {
+        const docMarkerId = endingDocMarkerId(auctionId, auctionEndMs, uid, idPrefix);
+        if (!input.existingDocMarkerIds.has(docMarkerId)) {
+          notificationPlans.push({
+            notificationId: endingNotificationId(auctionId, auctionEndMs, uid, idPrefix),
+            markerId: docMarkerId,
+            userId: uid,
+            type: "bazaar_interest_ending",
+            title: formatBazarNotifyTitle(bazaarMinutes),
+            body: `${name} — ${server} — Encerra às ${endTimeLabel}`,
+            createdAt: input.nowMs,
+            scheduledTime: auctionEndMs,
+            auctionId,
+            url,
+            status: "pending",
+          });
+        }
       }
 
-      // ── Canal 2: Telegram (independente do canal 1) ───────────────────────
+      // ── Canal 2: Telegram (janela EXCLUSIVA, independente do canal 1) ────
       const chatId = String(input.telegramChatIdByUid[uid] || "").trim();
       if (!chatId) return;
       if (prefs && prefs.telegramEnabled === false) return;
-      const tgMarkerId = telegramMarkerId(auctionId, auctionEndMs, uid);
+      const telegramMinutes = clampTelegramNotifyMinutes(
+        prefs && prefs.telegramNotifyMinutes !== null && prefs.telegramNotifyMinutes !== undefined
+          ? prefs.telegramNotifyMinutes
+          : TELEGRAM_NOTIFY_MINUTES_DEFAULT,
+      );
+      if (msUntilEnd > telegramMinutes * 60 * 1000) return; // fora da janela DO TELEGRAM
+      const tgMarkerId = telegramMarkerId(auctionId, auctionEndMs, uid, idPrefix);
       if (telegramMarkerBlocksSend(input.telegramMarkerStateById[tgMarkerId], input.nowMs)) return;
-      const message = buildTelegramEndingMessage({
-        name,
-        level: Number(character?.level || 0),
-        vocation: String(character?.vocation || ""),
-        server,
-        notifyMinutes: minutes,
-        endTimeLabel,
-        auctionUrl: url,
-        appUrl: input.appUrl,
-      });
       telegramPlans.push({
         markerId: tgMarkerId,
         userId: uid,
         chatId,
         auctionId,
         auctionEndMs,
-        text: message.text,
-        replyMarkup: message.replyMarkup,
+        name,
+        level: Number(character?.level || 0),
+        vocation: String(character?.vocation || ""),
+        server,
+        auctionUrl: url,
+        notifyMinutes: telegramMinutes,
+        endTimeLabel,
+        questStates: {
+          soulwar: character?.soulwarCompleted,
+          sanguine: character?.sanguineCompleted,
+          crypt: character?.cryptCompleted,
+        },
+        itemsValueRc: typeof character?.itemsValueRc === "number" && Number.isFinite(character.itemsValueRc)
+          ? character.itemsValueRc
+          : null,
       });
     });
   });

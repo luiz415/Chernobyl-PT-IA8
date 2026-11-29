@@ -144,3 +144,46 @@ export function writeTelegramAlertsEnabled(value: boolean, uid?: string): void {
   const targetUid = String(uid || "").trim();
   if (targetUid) void syncNotificationPrefsToCloud(targetUid);
 }
+
+// ── Antecedência EXCLUSIVA do Telegram (131ª) ────────────────────────────────
+// Intervalo próprio do canal Telegram, INDEPENDENTE da antecedência do Painel
+// Bazaar (`rubinot_bazaar_filters.notifyBeforeMinutes`): alterar um nunca
+// altera o outro.
+// Sem zero — desligar o canal é o toggle `telegramEnabled`. Espelhado em
+// `userNotificationPrefs/{uid}.telegramNotifyMinutes` para o watcher.
+
+export const TELEGRAM_NOTIFY_MINUTES_STORAGE_KEY = "notif_telegram_notify_minutes";
+export const TELEGRAM_NOTIFY_MINUTES_MIN = 1;
+export const TELEGRAM_NOTIFY_MINUTES_MAX = 60;
+export const TELEGRAM_NOTIFY_MINUTES_DEFAULT = 5;
+
+/** Espelho de clampTelegramNotifyMinutes do backend (1-60; inválido → 5). */
+export function clampTelegramNotifyMinutes(value: number): number {
+  if (!Number.isFinite(value)) return TELEGRAM_NOTIFY_MINUTES_DEFAULT;
+  return Math.min(TELEGRAM_NOTIFY_MINUTES_MAX, Math.max(TELEGRAM_NOTIFY_MINUTES_MIN, Math.round(value)));
+}
+
+/** Lê a antecedência local do Telegram (ausente/ilegível → padrão 5). */
+export function readTelegramNotifyMinutes(): number {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(TELEGRAM_NOTIFY_MINUTES_STORAGE_KEY);
+  } catch {
+    return TELEGRAM_NOTIFY_MINUTES_DEFAULT;
+  }
+  if (raw === null || raw === "") return TELEGRAM_NOTIFY_MINUTES_DEFAULT;
+  return clampTelegramNotifyMinutes(Number(raw));
+}
+
+/**
+ * Grava a antecedência local do Telegram e espelha no Firestore. NÃO toca na
+ * antecedência do Painel Bazaar — independência total entre os intervalos.
+ */
+export function writeTelegramNotifyMinutes(value: number, uid?: string): void {
+  const minutes = clampTelegramNotifyMinutes(value);
+  try {
+    localStorage.setItem(TELEGRAM_NOTIFY_MINUTES_STORAGE_KEY, String(minutes));
+  } catch {}
+  const targetUid = String(uid || "").trim();
+  if (targetUid) void syncNotificationPrefsToCloud(targetUid);
+}

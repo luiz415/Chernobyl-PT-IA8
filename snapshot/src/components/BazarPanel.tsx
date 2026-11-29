@@ -29,6 +29,7 @@ import { copyTextToClipboard } from "../utils/clipboard";
 // módulos próprios (fonte única com o modal "Próximo Bid" do rodapé).
 import { AuctionEndBadge, isAuctionStillActive } from "./AuctionEndBadge";
 import { hasRelevantLoot, itemsViewFromAuction, itemsViewFromLocalResult, questsViewAdjustedTotalKk, questsViewItemKey, readQuestsViewOverrides, saveQuestsViewOverrides, type AuctionWithEmbeddedItems, type QuestsItemsDetailView, type QuestsViewOverride, type QuestsViewOverridesMap } from "../utils/bazaarItemsDetailView";
+import { persistQuestsViewItemValue } from "../services/bazaarTelegramWatchService";
 import { recordLastBidSnapshot, removeLastBidSnapshot, removeLastBidSnapshotsByAuctionKeys } from "../utils/bazaarLastBids";
 // Reexportação de compatibilidade: o BazaarItemsPanel importa o badge daqui.
 export { AuctionEndBadge };
@@ -2216,6 +2217,45 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
       valueRc: valueKk !== null && coinRate > 0 ? computeItemRC(coinRate, valueKk) : null,
     };
   }
+
+  /**
+   * 131ª — PERSISTÊNCIA CONSOLIDADA do "Valor dos Itens" do modal "Ver":
+   * UMA gravação em `bazaarItemValues/{uid}` ao FECHAR o modal (X, clique
+   * fora ou desmontagem do painel com ele aberto), NUNCA a cada edição. O
+   * serviço deduplica contra o último valor gravado por este dispositivo —
+   * fechar sem mudar nada (ou fechar e desmontar em seguida) custa ZERO
+   * escritas. É este valor (o RC DO PRÓPRIO usuário) que a mensagem do
+   * Telegram usa no campo "Valor dos Itens". O modo demo não persiste.
+   */
+  const flushQuestsItemsDetailValue = () => {
+    const view = questsItemsDetailResult;
+    const uid = currentUser?.uid || "";
+    if (!view || demoMode || !uid) return;
+    const auctionKey = String(view.auctionKey || "");
+    if (!auctionKey) return;
+    const override = questsViewOverrides[auctionKey];
+    const adjusted = questsViewAdjustedTotalKk(view, override);
+    // MESMA prioridade de cotação da coluna/snapshot: personalizada do
+    // modal > cotação persistida do servidor; sem cotação válida, RC = null.
+    const coinRate = typeof override?.coinRateKk === "number" && override.coinRateKk > 0
+      ? override.coinRateKk
+      : getServerCoinRate(readLocalCoinRates(), view.server);
+    void persistQuestsViewItemValue(uid, auctionKey, readOfficialBazaarCache()?.metadata?.version || "", {
+      kk: adjusted.kk,
+      rc: coinRate > 0 ? computeItemRC(coinRate, adjusted.kk) : null,
+    });
+  };
+  // Ref sempre com o closure DESTE render — a limpeza de desmontagem nunca
+  // persiste dados velhos nem perde a edição feita com o modal aberto.
+  const questsDetailFlushRef = useRef(flushQuestsItemsDetailValue);
+  questsDetailFlushRef.current = flushQuestsItemsDetailValue;
+  useEffect(() => () => { questsDetailFlushRef.current(); }, []);
+
+  /** Fecha o modal "Ver" persistindo o valor consolidado (fonte única). */
+  const closeQuestsItemsDetail = () => {
+    flushQuestsItemsDetailValue();
+    setQuestsItemsDetailResult(null);
+  };
 
   const persistQuestsViewOverrides = (next: QuestsViewOverridesMap) => {
     setQuestsViewOverrides(next);
@@ -5631,7 +5671,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
         return (
         <div
           className="app-modal-overlay fixed inset-0 z-[1200] flex items-center justify-center bg-black/70 backdrop-blur-sm"
-          onMouseDown={event => { if (event.target === event.currentTarget) setQuestsItemsDetailResult(null); }}
+          onMouseDown={event => { if (event.target === event.currentTarget) closeQuestsItemsDetail(); }}
         >
           {/* LARGURA (77ª): `.app-modal-frame` dimensiona pelo
               `.app-modal-size-*` (o max-w-* do Tailwind é ignorado) — sem a
@@ -5650,11 +5690,11 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                     <ServerNameBadge server={view.server} />
                   </span>
                 )}
-                <span className="inline-flex items-center rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-bold text-slate-400 flex-shrink-0" title="Os ajustes feitos aqui (Coin, itens e Ouro) valem só para você, neste dispositivo — nada é gravado no Firestore nem muda a visualização de outros usuários. São descartados quando o personagem sai da lista atual.">
+                <span className="inline-flex items-center rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-bold text-slate-400 flex-shrink-0" title="Os ajustes feitos aqui (Coin, itens e Ouro) valem só para você e nunca mudam a visualização de outros usuários. Ao fechar, apenas o TOTAL é salvo na sua conta (uma única gravação) para o alerta do Telegram usar o SEU valor. São descartados quando o personagem sai da lista atual.">
                   Edição local
                 </span>
               </div>
-              <button type="button" onClick={() => setQuestsItemsDetailResult(null)} className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex-shrink-0" title="Fechar">
+              <button type="button" onClick={closeQuestsItemsDetail} className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex-shrink-0" title="Fechar">
                 <X size={15} />
               </button>
             </div>

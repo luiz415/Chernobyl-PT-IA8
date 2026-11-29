@@ -433,6 +433,24 @@ service cloud.firestore {
     match /userNotificationPrefs/{userId} {
       allow read, write: if isAuth() && request.auth.uid == userId;
     }
+    // ── Valor dos Itens personalizado (modal "Ver" da guia Quests, 131ª) ───
+    // UM doc por usuário com o mapa `values` (auctionId → { totalKk, rc }).
+    // Gravado em ESCRITA ÚNICA consolidada ao fechar o modal; lido pelo
+    // watcher (Admin SDK) para compor a mensagem do Telegram com o valor DO
+    // PRÓPRIO destinatário. Cada usuário só enxerga/edita o seu — nunca o
+    // valor global nem o de outro usuário.
+    match /bazaarItemValues/{userId} {
+      allow read, write: if isAuth() && request.auth.uid == userId;
+    }
+    // ── Espelho da guia "Personagens com Itens" p/ o watcher (131ª) ────────
+    // UM doc por usuário (`rows` já com fim/quests/RC resolvidos), gravado
+    // pelo painel ao concluir a consulta/alterar interesses. A guia é
+    // EXCLUSIVA do Boss: nenhum outro papel lê ou escreve NADA aqui — nem o
+    // próprio doc — fechando também o caminho "direto no Firestore". O
+    // watcher lê via Admin SDK (ignora rules) e entrega SÓ pelo Telegram.
+    match /bazaarItemsWatch/{userId} {
+      allow read, write: if isBoss() && request.auth.uid == userId;
+    }
     // ── Telegram: códigos de vinculação de USO ÚNICO ───────────────────────
     // O app gera um código aleatório (16-64 chars) e o grava aqui com o
     // PRÓPRIO uid e validade curta; o webhook do bot (Admin SDK) o consome

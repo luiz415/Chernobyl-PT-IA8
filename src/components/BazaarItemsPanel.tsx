@@ -57,6 +57,7 @@ import {
 } from "../utils/bazaarTime";
 import { openExternalUrl } from "../utils/openExternal";
 import { recordLastBidSnapshot, removeLastBidSnapshot } from "../utils/bazaarLastBids";
+import { syncBazaarItemsWatchMirror, type BazaarItemsWatchRow } from "../services/bazaarTelegramWatchService";
 // PERSISTÊNCIA do "Valor Itens (KK)" na lista oficial (`bazaar/current`):
 // ao FINAL de cada consulta de itens, os totais/itens de cada personagem são
 // embutidos no próprio personagem da lista oficial — é assim que os demais
@@ -1215,6 +1216,66 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       bazaarVersion: `items_${lastQuery.completedAtMs}`,
     });
   }, [currentUid, lastQuery, itemInterests]);
+
+  // ── 131ª: ESPELHO `bazaarItemsWatch/{uid}` p/ o Telegram (EXCLUSIVO Boss) ─
+  // O "Tenho Interesse" desta guia continua 100% LOCAL para TODOS os efeitos
+  // originais (zero listeners, zero consultas). A 131ª acrescentou o alerta
+  // de encerramento PELO TELEGRAM com o app fechado — o que exige UM doc por
+  // usuário no backend com as linhas de interesse ainda abertas, já com
+  // fim/quests/RC resolvidos (o RC usa os ajustes DESTE usuário — modal
+  // "Ver"/correção manual — e a cotação do servidor; o watcher não faz
+  // nenhuma leitura individual por personagem). Economia garantida em
+  // camadas: só Boss (Rules rejeitam o restante), debounce de 2s sobre
+  // qualquer rajada de alterações e hash local — conteúdo igual ao último
+  // gravado NÃO gera escrita (abrir o painel/reiniciar o app custa zero).
+  const itemsWatchFlushRef = useRef<{ timer: number | null; run: (() => void) | null }>({ timer: null, run: null });
+  useEffect(() => {
+    if (!currentUid || !isBossUser || !lastQuery) return;
+    const results = lastQuery.results || [];
+    const liveIds = new Set(interestedAuctionIdsFrom(itemInterests, results.map(result => ({
+      id: result.id || result.url || result.name,
+      name: result.name,
+      server: result.server,
+    }))));
+    const nowMs = Date.now();
+    const rows: BazaarItemsWatchRow[] = results
+      .filter(result => liveIds.has(String(result.id || result.url || result.name || "").trim()))
+      .map(result => {
+        const { kk } = rowDisplayTotalsInfo(result);
+        const rate = rateFor(result.server);
+        return {
+          id: String(result.id || result.url || result.name || "").trim(),
+          name: String(result.name || ""),
+          level: Number(result.level || 0),
+          vocation: String(result.vocation || ""),
+          server: String(result.server || ""),
+          url: String(result.url || ""),
+          auctionEndTs: normalizeAuctionEndTimestamp(result.auctionEndTs ?? null) || 0,
+          soulwarCompleted: result.soulwarCompleted ?? null,
+          sanguineCompleted: result.sanguineCompleted ?? null,
+          cryptCompleted: result.cryptCompleted ?? null,
+          itemsValueRc: rate > 0 ? computeItemRC(rate, kk) : null,
+        };
+      })
+      .filter(row => row.auctionEndTs > nowMs); // encerrado não entra no espelho
+    const state = itemsWatchFlushRef.current;
+    state.run = () => {
+      state.run = null;
+      void syncBazaarItemsWatchMirror(currentUid, rows);
+    };
+    if (state.timer !== null) window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(() => {
+      state.timer = null;
+      state.run?.();
+    }, 2000);
+  }, [currentUid, isBossUser, lastQuery, itemInterests, detailTotalsByChar, coinRates]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Desmontagem (troca de guia) com debounce pendente: grava na hora — o
+  // interesse recém-marcado nunca fica fora do espelho.
+  useEffect(() => () => {
+    const state = itemsWatchFlushRef.current;
+    if (state.timer !== null) window.clearTimeout(state.timer);
+    state.run?.();
+  }, []);
 
   // Chips do painel — mesmo evento/formato do painel de quests, filtrado
   // pelo prefixo do canal de itens (cada painel exibe somente os seus).
