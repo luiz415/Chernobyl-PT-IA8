@@ -1,30 +1,44 @@
-import { arrayRemove, doc, getDoc, updateDoc } from "firebase/firestore";
+import { arrayRemove, doc, getDoc, onSnapshot, updateDoc } from "firebase/firestore";
 import { db } from "../firebase/config";
 import type { CharacterBazaarItemsSnapshot } from "../types";
 import { readOfficialBazaarCache } from "./bazaarOfficialService";
 import { buildPurchaseItemsSnapshot, type PurchaseEmbeddedItemsSource } from "../utils/bazaarPurchaseSnapshot";
+import {
+  buildTelegramImportPurchaseBase,
+  telegramImportItemsValueRc,
+  type ParsedTelegramImportEntry,
+  type TelegramImportPurchaseBase,
+} from "../utils/telegramImportEntry";
 
 // ============================================================================
-// FILA DE COMPRAS REGISTRADAS PELO BOT DO TELEGRAM (134ª)
+// FILA DE COMPRAS REGISTRADAS PELO BOT DO TELEGRAM (134ª — revisada na
+// auditoria de sincronização)
 // ============================================================================
 //
 // O webhook do bot (Cloud Function, Admin SDK) grava em `telegramImports/{uid}`
-// cada compra CONFIRMADA na conversa "Responder → Comprado" do Telegram:
-// UM doc por usuário com o array `pending` de entradas (personagem, conta,
-// valor pago e quests congelados na notificação). O backend NUNCA toca em
+// cada compra CONFIRMADA na conversa "Responder → Comprado": UM doc por
+// usuário com o array `pending` de entradas. O backend NUNCA toca em
 // `userCharacters/{uid}` — a lista pessoal é doc de autoridade exclusiva do
 // cliente (load único no login + debounce), e uma escrita concorrente do
 // servidor poderia ser sobrescrita ou corromper o estado local.
 //
 // Este serviço é o lado CLIENTE da fila:
-//   • `prepareTelegramImports` — UM get no doc da fila; para cada entrada
-//     monta o MESMO payload do formulário "+" do Painel Bazaar (o App chama
-//     o MESMO addCharacterFromBazaar — nenhuma regra de negócio duplicada).
+//   • `subscribeTelegramImports` — listener EM TEMPO REAL no doc único da
+//     fila (correção da auditoria: antes era um GET no login/foco com
+//     throttle de 60s, e o personagem só aparecia na próxima abertura/foco;
+//     agora a confirmação no Telegram reflete em instantes com o app aberto,
+//     sem logout, novo login ou atualização manual). UM listener de UM doc:
+//     custo mínimo — 1 leitura inicial + 1 por mudança, MENOS que o antigo
+//     get por foco.
+//   • `resolveTelegramImportPurchases` — para cada entrada já validada
+//     (parseTelegramImportEntries, núcleo puro em utils/telegramImportEntry)
+//     monta o MESMO payload do formulário "+" do Painel Bazaar; o App chama
+//     o MESMO addCharacterFromBazaar — nenhuma regra de negócio duplicada.
 //     O snapshot de itens é reconstruído das fontes JÁ disponíveis: cache
 //     local da lista oficial e, só se necessário, UM get em bazaar/current
 //     (leilão já fora da lista = personagem importado sem o detalhe "Ver",
 //     limitação aceita na proposta).
-//   • `removeTelegramImportEntries` — remove as entradas processadas com
+//   • `removeTelegramImportEntries` — baixa das entradas processadas com
 //     `arrayRemove` dos objetos BRUTOS lidos (igualdade profunda): uma
 //     compra confirmada no Telegram DURANTE o processamento (arrayUnion
 //     concorrente do webhook) nunca é perdida por regravação do array.
@@ -32,32 +46,21 @@ import { buildPurchaseItemsSnapshot, type PurchaseEmbeddedItemsSource } from "..
 // CONTRATO DE CONSUMO (exigência do usuário — lista pessoal sem erros): o
 // App só chama `removeTelegramImportEntries` DEPOIS que `userCharacters`
 // foi persistido com sucesso (persistUserCharactersNow). Falha de rede =
-// entradas intactas = nova tentativa no próximo login/foco; o dedupe por
-// nome do addCharacterFromBazaar impede duplicação na retentativa.
-//
-// Falha de leitura é SILENCIOSA (lista vazia): o app funciona normalmente
-// e a fila volta a ser tentada depois.
+// entradas intactas = nova tentativa no próximo evento do listener/login;
+// o dedupe por nome do addCharacterFromBazaar impede duplicação na
+// retentativa.
 // ============================================================================
 
 const IMPORTS_COLLECTION = "telegramImports";
 
 /** Payload estruturalmente idêntico ao `BazaarCharacterPurchase` do App. */
-export interface TelegramImportPurchase {
-  name: string;
-  level: number;
-  server: string;
-  vocation: string;
-  account: string;
-  valorPago: number;
-  soulwarCompleted?: boolean | null;
-  sanguineCompleted?: boolean | null;
-  cryptCompleted?: boolean | null;
+export interface TelegramImportPurchase extends TelegramImportPurchaseBase {
   items?: CharacterBazaarItemsSnapshot;
   itemsValueRc?: number;
 }
 
 export interface PreparedTelegramImport {
-  /** Id único da solicitação (rastreio/log). */
+  /** Id único da solicitação (dedupe de processamento na sessão). */
   requestId: string;
   /** Objeto BRUTO lido do array — passado de volta em arrayRemove. */
   raw: unknown;
@@ -67,30 +70,33 @@ export interface PreparedTelegramImport {
   purchase: TelegramImportPurchase | null;
 }
 
-function questStateFrom(value: unknown): boolean | null {
-  return value === true ? true : value === false ? false : null;
+/**
+ * Observa a fila do usuário em TEMPO REAL. O callback recebe o array bruto
+ * `pending` (ou [] quando o doc não existe/está vazio) a cada mudança —
+ * inclusive imediatamente na assinatura (materialização de login) e no
+ * instante em que o webhook grava uma compra nova (materialização com o app
+ * aberto). Erro de permissão/rede é silencioso: o app segue funcionando e o
+ * próximo login tenta de novo.
+ */
+export function subscribeTelegramImports(uid: string, onPending: (pending: unknown[]) => void): () => void {
+  if (!db || !uid) return () => {};
+  return onSnapshot(
+    doc(db, IMPORTS_COLLECTION, uid),
+    snap => {
+      const pending = snap.exists() ? (snap.data() as { pending?: unknown }).pending : [];
+      onPending(Array.isArray(pending) ? pending : []);
+    },
+    () => { /* silencioso — mesmo contrato dos espelhos de preferências */ },
+  );
 }
 
 /**
- * Prepara as importações pendentes do usuário. UM get na fila; cache local
- * da lista oficial para os itens; no máximo UM get extra em bazaar/current
+ * Monta os payloads de importação das entradas JÁ validadas. Itens: cache
+ * local da lista oficial primeiro; no máximo UM get extra em bazaar/current
  * (apenas quando alguma entrada tem leilão fora do cache).
  */
-export async function prepareTelegramImports(uid: string): Promise<PreparedTelegramImport[]> {
-  if (!db || !uid) return [];
-  let rawEntries: unknown[] = [];
-  try {
-    const snap = await getDoc(doc(db, IMPORTS_COLLECTION, uid));
-    if (!snap.exists()) return [];
-    const pending = (snap.data() as { pending?: unknown }).pending;
-    rawEntries = Array.isArray(pending) ? pending : [];
-  } catch {
-    return []; // leitura falhou: tenta de novo no próximo login/foco
-  }
-  if (rawEntries.length === 0) return [];
-
-  // Índice leilão→itens embutidos, montado sob demanda: cache local primeiro;
-  // bazaar/current UMA vez só se alguma entrada precisar.
+export async function resolveTelegramImportPurchases(entries: ParsedTelegramImportEntry[]): Promise<PreparedTelegramImport[]> {
+  // Índice leilão→itens embutidos, montado sob demanda.
   const auctionIndex = new Map<string, PurchaseEmbeddedItemsSource>();
   (readOfficialBazaarCache()?.characters || []).forEach(character => {
     if (character?.id) auctionIndex.set(String(character.id), character);
@@ -117,45 +123,25 @@ export async function prepareTelegramImports(uid: string): Promise<PreparedTeleg
   };
 
   const prepared: PreparedTelegramImport[] = [];
-  for (const raw of rawEntries) {
-    const data = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-    const name = String(data.name || "").trim();
-    const requestId = String(data.requestId || "").trim() || `tgimport_${prepared.length}`;
-    const level = Math.floor(Number(data.level) || 0);
-    const server = String(data.server || "").trim();
-    const vocation = String(data.vocation || "").trim();
-    const account = String(data.account || "").trim();
-    const valorPago = Number(data.valorPago);
-    // Validação ESTRUTURAL mínima (o doc vem do backend, mas é externo ao
-    // cliente): o resto — conta ≤ 40, inteiro seguro, dedupe por nome,
-    // servidor/vocação canônicos — é exatamente o addCharacterFromBazaar.
-    if (!name || !server || !vocation || level <= 0 || !account || !Number.isFinite(valorPago)) {
-      prepared.push({ requestId, raw, name: name || "(entrada inválida)", purchase: null });
+  for (const entry of entries) {
+    if (!entry.data) {
+      prepared.push({ requestId: entry.requestId, raw: entry.raw, name: entry.name, purchase: null });
       continue;
     }
     // Snapshot de itens: mesmas fontes/prioridade do botão "+" da guia
     // Quests (fonte única buildPurchaseItemsSnapshot; aqui sem resultado
     // local nem personalizações — contexto do bot, dados publicados).
-    const auction = await findAuction(String(data.auctionId || "").trim());
+    const auction = await findAuction(entry.data.auctionId);
     const items = auction ? buildPurchaseItemsSnapshot(undefined, auction) : undefined;
-    const frozenRc = Number(data.itemsValueRc);
     prepared.push({
-      requestId,
-      raw,
-      name,
+      requestId: entry.requestId,
+      raw: entry.raw,
+      name: entry.name,
       purchase: {
-        name,
-        level,
-        server,
-        vocation,
-        account,
-        valorPago,
-        soulwarCompleted: questStateFrom(data.soulwarCompleted),
-        sanguineCompleted: questStateFrom(data.sanguineCompleted),
-        cryptCompleted: questStateFrom(data.cryptCompleted),
+        ...buildTelegramImportPurchaseBase(entry.data),
         // Snapshot presente ⇒ RC registrado na notificação (congelado na
         // compra — mesmo valor que o usuário viu e confirmou no Telegram).
-        ...(items ? { items, itemsValueRc: Number.isFinite(frozenRc) && frozenRc > 0 ? Math.floor(frozenRc) : 0 } : {}),
+        ...(items ? { items, itemsValueRc: telegramImportItemsValueRc(entry.data) } : {}),
       },
     });
   }

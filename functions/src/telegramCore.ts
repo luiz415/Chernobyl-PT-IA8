@@ -1088,7 +1088,20 @@ export function purchaseDoneMessage(name: string): string {
   return [
     `✅ <b>Compra registrada!</b>`,
     "",
-    `<b>${escapeTelegramHtml(name)}</b> entra na sua lista pessoal automaticamente na próxima vez que você abrir o Chernobyl PT — com conta, valor pago, quests e itens importados como no botão "+" do Painel Bazaar.`,
+    `<b>${escapeTelegramHtml(name)}</b> entra na sua lista pessoal automaticamente — em instantes se o Chernobyl PT estiver aberto, ou assim que você abri-lo — com conta, valor pago, quests e itens importados como no botão "+" do Painel Bazaar.`,
+  ].join("\n");
+}
+
+/**
+ * Falha REAL na gravação da fila (auditoria): NUNCA confirmar uma importação
+ * que não foi persistida. A conversa permanece aberta (o estado pendente só
+ * é removido no mesmo batch da gravação) — basta responder Sim de novo.
+ */
+export function purchaseSaveFailedMessage(): string {
+  return [
+    "⚠️ <b>Não foi possível registrar a compra agora.</b>",
+    "",
+    "Nada foi gravado. Responda <b>Sim</b> novamente em instantes para tentar de novo, ou <b>Cancelar</b> para desistir.",
   ].join("\n");
 }
 

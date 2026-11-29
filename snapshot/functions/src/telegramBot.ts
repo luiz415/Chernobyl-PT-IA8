@@ -23,6 +23,7 @@ import {
   purchaseNotFoundMessage,
   purchasePayloadFromDoc,
   purchaseReplyRequiredMessage,
+  purchaseSaveFailedMessage,
   readPendingImport,
   startWithoutCodeMessage,
   stopDoneMessage,
@@ -252,7 +253,11 @@ async function continuePurchaseImport(uid: string, pending: PendingTelegramImpor
     await savePendingImport(uid, step.pending);
     return step.reply;
   }
-  // confirmed — registro final.
+  // confirmed — registro final. A confirmação de sucesso SÓ é enviada após
+  // o commit do batch (atômico: fila + dedupe do marcador + fim da
+  // conversa). Falha = conversa intacta (o pendingImport só sai no mesmo
+  // batch) + erro EXPLÍCITO ao usuário — nunca confirmar gravação que não
+  // aconteceu (auditoria).
   const entry = buildImportEntry({ pending, account: step.account, valueRc: step.valueRc, nowMs });
   const batch = firestore.batch();
   batch.set(
@@ -272,7 +277,12 @@ async function continuePurchaseImport(uid: string, pending: PendingTelegramImpor
     { pendingImport: FieldValue.delete() },
     { merge: true },
   );
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (error) {
+    logger.error("Telegram: falha ao gravar compra confirmada na fila", { uid, error: String(error) });
+    return purchaseSaveFailedMessage();
+  }
   return step.reply;
 }
 

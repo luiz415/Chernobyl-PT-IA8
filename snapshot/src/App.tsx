@@ -69,7 +69,8 @@ import { syncBazaarEndingAlerts, stopBazaarEndingAlerts, syncBazaarItemsEndingAl
 import { readOfficialBazaarCache, readBazaarInterestsCache } from "./services/bazaarOfficialService";
 import { normalizeServerName } from "./constants/servers";
 import { syncNotificationPrefsToCloud } from "./services/notificationPrefsSyncService";
-import { prepareTelegramImports, removeTelegramImportEntries } from "./services/telegramImportsService";
+import { removeTelegramImportEntries, resolveTelegramImportPurchases, subscribeTelegramImports } from "./services/telegramImportsService";
+import { parseTelegramImportEntries } from "./utils/telegramImportEntry";
 import { buildAcceptedFriendSet, filterVisibleEntitiesWithException } from "./utils/friendshipAccess";
 import { useModalViewportBounds } from "./hooks/useModalViewportBounds";
 import { hydrateQuestMinLevels, setQuestMinLevelsCloudSaver } from "./hooks/useQuestMinLevels";
@@ -3281,7 +3282,7 @@ export default function App() {
   }, [data.characters, cloudHydrated, currentUser, userProfile, displayUserName, isSimulation]);
 
   // ============================================================================
-  // 134ª — COMPRAS CONFIRMADAS NO TELEGRAM → LISTA PESSOAL
+  // 134ª — COMPRAS CONFIRMADAS NO TELEGRAM → LISTA PESSOAL (tempo real)
   // ============================================================================
   // O bot registra em `telegramImports/{uid}` cada compra confirmada na
   // conversa "Responder → Comprado"; AQUI (e somente aqui) ela vira
@@ -3289,19 +3290,33 @@ export default function App() {
   // Bazaar, com o mesmo dedupe/validações. O backend nunca escreve em
   // userCharacters: a lista pessoal continua com dono único (este cliente).
   //
+  // AUDITORIA DE SINCRONIZAÇÃO (correção): o consumo deixou de ser um GET
+  // no login/foco com throttle de 60s — com o app aberto durante a conversa
+  // o personagem só aparecia na próxima abertura/foco (e o foco dentro da
+  // janela do throttle era descartado em silêncio). Agora um LISTENER no
+  // doc ÚNICO da fila (subscribeTelegramImports) dispara a materialização:
+  //   • imediatamente no login (primeiro snapshot) e
+  //   • em instantes quando o webhook grava uma compra nova com o app
+  //     aberto — sem logout, novo login ou atualização manual.
+  // Custo: 1 listener de 1 doc (1 leitura inicial + 1 por mudança — menos
+  // que o antigo get por foco).
+  //
   // ORDEM À PROVA DE FALHA (sincronização sem erros — exigência da proposta):
-  //   1. prepara a fila (1 get; itens via cache local / ≤1 get bazaar);
+  //   1. parse puro das entradas + payloads (itens via cache local / ≤1 get
+  //      em bazaar/current);
   //   2. cria os personagens (setData) e PERSISTE JÁ via
   //      persistUserCharactersNow (sem esperar o debounce de 5s);
   //   3. SÓ com a persistência confirmada dá baixa nas entradas
   //      (arrayRemove dos objetos brutos — nova compra concorrente nunca é
-  //      perdida). Persistência falhou? Fila intacta; o personagem fica no
-  //      estado local (debounce re-tenta) e a retentativa futura da fila é
-  //      bloqueada pelo dedupe por nome — nunca duplica, nunca some.
-  // Gatilhos: login (cloudHydrated) + volta de foco (throttle 60s) — sem
-  // listener permanente no Firestore.
-  const telegramImportsLastRunRef = useRef(0);
-  const telegramImportsBusyRef = useRef(false);
+  //      perdida). Persistência falhou? Fila intacta e requestIds liberados
+  //      para retentativa; o personagem fica no estado local (debounce
+  //      re-tenta) e a repetição é bloqueada pelo dedupe por nome — nunca
+  //      duplica, nunca some.
+  //
+  // ANTI-DUPLICAÇÃO entre passadas: requestIds já processados nesta sessão
+  // são pulados, e a lista-base acumula os recém-criados (effectCharacters)
+  // — um snapshot atrasado da própria baixa nunca reimporta, mesmo antes de
+  // o React re-renderizar a lista.
   const charactersForTelegramImportRef = useRef<Character[]>([]);
   useEffect(() => { charactersForTelegramImportRef.current = data.characters; }, [data.characters]);
 
@@ -3309,75 +3324,94 @@ export default function App() {
     if (!cloudHydrated || !currentUser?.uid || !userProfile || userProfile.status !== "aprovado" || isSimulation || !db) return;
     const uid = currentUser.uid;
     let cancelled = false;
+    let busy = false;
+    let rerun = false;
+    let latestPending: unknown[] = [];
+    const processedRequestIds = new Set<string>();
+    /** Lista-base acumulada entre passadas (null = usar o estado vivo). */
+    let effectCharacters: Character[] | null = null;
 
     const materialize = async () => {
-      if (telegramImportsBusyRef.current) return;
-      const nowMs = Date.now();
-      if (nowMs - telegramImportsLastRunRef.current < 60 * 1000) return;
-      telegramImportsLastRunRef.current = nowMs;
-      telegramImportsBusyRef.current = true;
+      if (cancelled) return;
+      if (busy) { rerun = true; return; }
+      busy = true;
       try {
-        const entries = await prepareTelegramImports(uid);
-        if (cancelled || entries.length === 0) return;
-        let nextCharacters = charactersForTelegramImportRef.current;
-        const createdNames: string[] = [];
-        const skippedNames: string[] = [];
-        const processedRaws: unknown[] = [];
-        for (const entry of entries) {
-          if (!entry.purchase) {
-            // Corrompida nunca vira importável: sai da fila e o usuário sabe.
-            skippedNames.push(entry.name);
-            processedRaws.push(entry.raw);
-            continue;
+        do {
+          rerun = false;
+          const parsed = parseTelegramImportEntries(latestPending)
+            .filter(entry => !processedRequestIds.has(entry.requestId));
+          if (parsed.length === 0) break;
+          const entries = await resolveTelegramImportPurchases(parsed);
+          if (cancelled) break;
+          const nowMs = Date.now();
+          let nextCharacters = effectCharacters ?? charactersForTelegramImportRef.current;
+          const createdNames: string[] = [];
+          const skippedNames: string[] = [];
+          const processedRaws: unknown[] = [];
+          for (const entry of entries) {
+            processedRequestIds.add(entry.requestId);
+            if (!entry.purchase) {
+              // Corrompida nunca vira importável: sai da fila e o usuário sabe.
+              skippedNames.push(entry.name);
+              processedRaws.push(entry.raw);
+              continue;
+            }
+            const result = addCharacterFromBazaar(entry.purchase, nextCharacters);
+            if (result.ok && result.character) {
+              nextCharacters = [...nextCharacters, result.character];
+              createdNames.push(result.character.personagem);
+              processedRaws.push(entry.raw);
+            } else {
+              // Erros do addCharacterFromBazaar são DEFINITIVOS (dados
+              // inválidos ou personagem já na lista): re-tentar nunca mudaria
+              // o resultado — a entrada sai da fila com aviso.
+              skippedNames.push(`${entry.name} (${result.error || "não importado"})`);
+              processedRaws.push(entry.raw);
+            }
           }
-          const result = addCharacterFromBazaar(entry.purchase, nextCharacters);
-          if (result.ok && result.character) {
-            nextCharacters = [...nextCharacters, result.character];
-            createdNames.push(result.character.personagem);
-            processedRaws.push(entry.raw);
-          } else {
-            // Erros do addCharacterFromBazaar são DEFINITIVOS (dados
-            // inválidos ou personagem já na lista): re-tentar nunca mudaria
-            // o resultado — a entrada sai da fila com aviso.
-            skippedNames.push(`${entry.name} (${result.error || "não importado"})`);
-            processedRaws.push(entry.raw);
+          // Baixa na fila SÓ após persistência confirmada do que foi criado.
+          const persisted = createdNames.length === 0 ? true : await persistUserCharactersNow(nextCharacters);
+          if (!persisted) {
+            // Libera os requestIds para nova tentativa (próximo snapshot/
+            // login); o dedupe por nome garante que nada duplica.
+            entries.forEach(entry => processedRequestIds.delete(entry.requestId));
+            break;
           }
-        }
-        // Baixa na fila SÓ após persistência confirmada do que foi criado.
-        const persisted = createdNames.length === 0 ? true : await persistUserCharactersNow(nextCharacters);
-        if (!persisted || processedRaws.length === 0) return;
-        await removeTelegramImportEntries(uid, processedRaws);
-        if (createdNames.length > 0) {
-          addNotification({
-            id: `telegram_import_${nowMs}`,
-            type: "custom_message",
-            title: "🛒 Compra do Telegram importada",
-            body: `Adicionado à sua lista: ${createdNames.join(", ")}. Confira conta, valor pago e quests em Meus Personagens.`,
-            userId: uid,
-          } as any);
-        }
-        if (skippedNames.length > 0) {
-          addNotification({
-            id: `telegram_import_skip_${nowMs}`,
-            type: "custom_message",
-            title: "⚠️ Importação do Telegram ignorada",
-            body: `Não importado: ${skippedNames.join("; ")}.`,
-            userId: uid,
-          } as any);
-        }
+          effectCharacters = nextCharacters;
+          if (processedRaws.length > 0) await removeTelegramImportEntries(uid, processedRaws);
+          if (createdNames.length > 0) {
+            addNotification({
+              id: `telegram_import_${nowMs}`,
+              type: "custom_message",
+              title: "🛒 Compra do Telegram importada",
+              body: `Adicionado à sua lista: ${createdNames.join(", ")}. Confira conta, valor pago e quests em Meus Personagens.`,
+              userId: uid,
+            } as any);
+          }
+          if (skippedNames.length > 0) {
+            addNotification({
+              id: `telegram_import_skip_${nowMs}`,
+              type: "custom_message",
+              title: "⚠️ Importação do Telegram ignorada",
+              body: `Não importado: ${skippedNames.join("; ")}.`,
+              userId: uid,
+            } as any);
+          }
+        } while (rerun && !cancelled);
       } catch (err) {
         console.error("Erro ao materializar compras do Telegram:", err);
       } finally {
-        telegramImportsBusyRef.current = false;
+        busy = false;
       }
     };
 
-    materialize();
-    const onFocus = () => { materialize(); };
-    window.addEventListener("focus", onFocus);
+    const unsubscribe = subscribeTelegramImports(uid, pending => {
+      latestPending = pending;
+      if (pending.length > 0) void materialize();
+    });
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", onFocus);
+      unsubscribe();
     };
     // addCharacterFromBazaar/persistUserCharactersNow são declarações do
     // componente (closures re-criadas por render); o efeito usa as da
