@@ -80,8 +80,10 @@ export interface LastBidSnapshot {
   markedAtMs: number;
 }
 
-/** Par nome+servidor normalizado — MESMA normalização dos interesses da guia
- *  Itens (nome caixa-insensível + canonicalServerKey caixa-insensível). */
+/** Par nome+servidor normalizado (nome caixa-insensível + canonicalServerKey
+ *  caixa-insensível) — usado SÓ pelo histórico local "Últimos Bids" (um
+ *  snapshot por personagem; remarcação substitui o anterior). A marcação de
+ *  interesse em si NÃO usa este par: desde a 133ª ela é por id do leilão. */
 export function lastBidPairKey(name: string | undefined, server: string | undefined): string {
   const nameKey = String(name || "").trim().toLowerCase();
   const serverPart = canonicalServerKey(String(server || "")).toLowerCase();

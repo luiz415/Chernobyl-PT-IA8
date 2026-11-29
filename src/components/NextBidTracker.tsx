@@ -298,8 +298,8 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
 
     // ── Categoria "Personagens Com Itens" (107ª — SÓ usuário Boss) ─────────
     // Interesses LOCAIS da guia Itens ∩ última consulta LOCAL da guia —
-    // mesmo cruzamento da própria guia (isItemsInterestMarked: id do leilão
-    // OU nome+servidor), só leilões ainda ATIVOS.
+    // mesmo cruzamento da própria guia (isItemsInterestMarked, que desde a
+    // 133ª bate EXCLUSIVAMENTE pelo id do leilão), só leilões ainda ATIVOS.
     const itemsList: NextBidEntry[] = [];
     if (isBoss) {
       const interestRecords = loadItemsInterestRecords(currentUserUid);

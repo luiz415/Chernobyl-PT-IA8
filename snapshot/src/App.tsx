@@ -1052,9 +1052,10 @@ export default function App() {
           }));
           syncBazaarItemsEndingAlerts({
             characters,
-            // 71ª: interesses como REGISTROS (id + nome + servidor) — os ids
-            // vivos são derivados cruzando com a consulta (personagem
-            // re-leiloado continua coberto). Mesma chave local por uid.
+            // 133ª: os ids vivos são derivados cruzando os registros com a
+            // consulta EXCLUSIVAMENTE pelo id do leilão — personagem
+            // re-leiloado (id novo) NÃO é coberto até ser marcado de novo.
+            // Mesma chave local por uid.
             interestedAuctionIds: interestedAuctionIdsFrom(loadItemsInterestRecords(uid), characters),
             currentUserUid: uid,
             bazaarVersion: `items_${itemsQuery.completedAtMs}`,

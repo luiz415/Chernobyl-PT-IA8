@@ -1199,11 +1199,11 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
   }
 
   // ── "Tenho Interesse" — 100% LOCAL (localStorage por uid, ZERO Firestore) ─
-  // 71ª: a marcação é um REGISTRO {id do leilão, nome, servidor} — o leilão
-  // repostado ganha id novo, então o interesse segue o PERSONAGEM (nome +
-  // servidor) e sobrevive quando ele some de uma consulta e volta em outra.
-  // Mesma chave local por uid de sempre; marcações antigas (só id) continuam
-  // valendo e são promovidas ao formato novo quando reencontradas.
+  // 133ª (regra de produto): a marcação pertence ao ID DO LEILÃO, nunca ao
+  // personagem. Leilão repostado ganha id novo e SEMPRE começa sem marcação —
+  // quem quiser acompanhá-lo marca de novo. Nome+servidor ficam no registro
+  // apenas como metadados de exibição. Mesma chave local por uid de sempre;
+  // marcações antigas (só id) continuam valendo pelo próprio id.
   const [itemInterests, setItemInterests] = useState<ItemsInterestRecord[]>(() => loadItemsInterestRecords(currentUid));
   // Chips locais de "leilão encerrando" — mesmo formato/comportamento do
   // painel de quests, alimentados pelo canal de ITENS do agendador local.
@@ -1215,9 +1215,10 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     setItemInterests(loadItemsInterestRecords(currentUid));
   }, [currentUid]);
 
-  // PROMOÇÃO dos registros a cada consulta carregada: marcações legadas (só
-  // id) reencontradas ganham nome+servidor; personagens que voltaram com
-  // leilão NOVO ganham o id atual (alertas de encerramento usam o id vivo).
+  // ENRIQUECIMENTO dos registros a cada consulta carregada (133ª): marcações
+  // legadas (só id) reencontradas PELO MESMO id ganham nome+servidor como
+  // metadados de exibição. O id NUNCA muda — leilão novo do mesmo personagem
+  // jamais herda a marcação (regra: novo id de Bazaar começa sem interesses).
   // Regrava SOMENTE quando algo mudou — sem loops e sem escrita ociosa.
   useEffect(() => {
     if (!lastQuery) return;
@@ -1401,8 +1402,9 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
 
   /**
    * Marca/desmarca "Tenho Interesse" — grava SOMENTE no localStorage.
-   * 71ª: registro completo {id, nome, servidor}; desmarcar remove TODOS os
-   * registros que batem (inclusive legados por id) — sem duplicação.
+   * 133ª: a marcação vale para ESTE leilão (match por id); nome/servidor
+   * entram no registro só como metadados de exibição. Desmarcar remove
+   * todos os registros com o mesmo id (inclusive legados) — sem duplicação.
    */
   function toggleItemInterest(result: BazaarItemsCharacterResult) {
     const target = { id: result.id || result.url || result.name, name: result.name, server: result.server };

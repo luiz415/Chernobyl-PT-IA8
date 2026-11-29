@@ -1322,25 +1322,25 @@ export function saveItemsInterests(uid: string, auctionIds: string[]): void {
   saveUIState(itemsInterestsKey(uid), ids);
 }
 
-// ── INTERESSE POR REGISTRO ESTÁVEL (71ª tarefa) ─────────────────────────────
-// A marcação deixa de ser apenas o id do leilão e passa a guardar TAMBÉM o
-// personagem (nome + servidor, normalizados). Motivo: o id do leilão morre
-// quando o leilão encerra — um personagem RE-LEILOADO volta com id NOVO e a
-// marcação antiga nunca mais batia ("perdia" o interesse entre consultas).
-// Com o registro completo, o interesse segue o PERSONAGEM: bate pelo id do
-// leilão OU pelo par nome+servidor (identificadores estáveis), então a
-// marcação sobrevive quando o personagem some de uma consulta e reaparece
-// depois (mesmo leilão ou leilão novo). Continua 100% LOCAL (mesma chave de
-// localStorage por uid — ZERO Firestore) e aceita o formato legado (array de
-// ids puros), que segue batendo por id e é PROMOVIDO ao formato novo quando
-// o personagem é reencontrado em uma consulta.
+// ── INTERESSE POR ID DO LEILÃO (133ª — regra de produto) ────────────────────
+// A marcação "Tenho Interesse" pertence ao ID ESPECÍFICO DO LEILÃO, nunca ao
+// personagem. Um personagem comprado e RE-LEILOADO volta com um id de Bazaar
+// NOVO: esse novo leilão é uma nova oportunidade e SEMPRE começa sem nenhuma
+// marcação — quem quiser acompanhá-lo marca de novo. (A 71ª tarefa fazia o
+// interesse "seguir o personagem" por nome+servidor; a regra atual REVERTEU
+// essa decisão: o par nome+servidor permanece no registro apenas como
+// METADADO de exibição/histórico — ele nunca decide se há interesse.)
+// Continua 100% LOCAL (mesma chave de localStorage por uid — ZERO Firestore)
+// e aceita o formato legado (array de ids puros), que segue batendo por id.
+// Registros de leilões encerrados nunca mais batem (ids de Bazaar não se
+// repetem) e são descartados pelo teto de gravação — sem herança possível.
 
 export interface ItemsInterestRecord {
-  /** Id do leilão no momento da marcação ("" só em registro legado anômalo). */
+  /** Id do leilão no momento da marcação — a ÚNICA chave do match (133ª). */
   id: string;
-  /** Nome do personagem (como exibido; comparação é normalizada). */
+  /** Nome do personagem — metadado de exibição; NÃO participa do match. */
   name: string;
-  /** Servidor do personagem (comparação pela chave canônica). */
+  /** Servidor do personagem — metadado de exibição; NÃO participa do match. */
   server: string;
 }
 
@@ -1351,34 +1351,24 @@ export interface ItemsInterestTarget {
   server?: string;
 }
 
-function interestNameKey(name: string | undefined): string {
-  return String(name || "").trim().toLowerCase();
-}
-
 /**
- * Chave de servidor para COMPARAÇÃO de interesses: canônica (fonte única em
- * constants/servers) e, por segurança, caixa-insensível — o fallback de
- * canonicalServerKey preserva a caixa de nomes fora da lista oficial.
+ * true quando o registro marca este LEILÃO — comparação EXCLUSIVAMENTE pelo
+ * id do leilão (133ª). Nome+servidor do registro são metadados de exibição e
+ * NUNCA participam do match: um leilão novo do mesmo personagem tem id novo
+ * e, portanto, nunca herda a marcação do leilão anterior.
  */
-function interestServerKey(server: string | undefined): string {
-  return canonicalServerKey(String(server || "")).toLowerCase();
-}
-
-/** true quando o registro marca este personagem/leilão (id OU nome+servidor). */
 export function itemsInterestMatches(record: ItemsInterestRecord, target: ItemsInterestTarget): boolean {
   const targetId = String(target.id || "").trim();
-  if (record.id && targetId && record.id === targetId) return true;
-  const recordName = interestNameKey(record.name);
-  const targetName = interestNameKey(target.name);
-  if (!recordName || !targetName || recordName !== targetName) return false;
-  const recordServer = interestServerKey(record.server);
-  const targetServer = interestServerKey(target.server);
-  return !!recordServer && !!targetServer && recordServer === targetServer;
+  return !!record.id && !!targetId && record.id === targetId;
 }
 
 /**
  * Carrega os registros de interesse (MESMA chave local por uid de sempre),
  * aceitando o formato legado (strings de id) e o novo (objetos completos).
+ * 133ª: registro SEM id é descartado — como o match é exclusivamente por id
+ * do leilão, um registro sem id nunca marca nada (resíduo da época em que o
+ * par nome+servidor decidia interesse). Dedup por id apenas; nome/servidor
+ * são mesclados só para enriquecer a exibição.
  */
 export function loadItemsInterestRecords(uid: string): ItemsInterestRecord[] {
   const raw = loadUIState<unknown>(itemsInterestsKey(uid), []);
@@ -1394,21 +1384,18 @@ export function loadItemsInterestRecords(uid: string): ItemsInterestRecord[] {
       const id = String((entry as ItemsInterestRecord).id ?? "").trim();
       const name = String((entry as ItemsInterestRecord).name ?? "").trim();
       const server = String((entry as ItemsInterestRecord).server ?? "").trim();
-      if (id || (name && server)) records.push({ id, name, server });
+      if (id) records.push({ id, name, server });
     }
   }
-  // Dedup: registros que marcam o mesmo personagem/leilão colapsam no mais
-  // completo (preferência por quem tem nome+servidor preenchidos).
+  // Dedup pelo ID DO LEILÃO (chave única da marcação): duplicatas colapsam
+  // na primeira entrada, completando nome/servidor quando faltarem.
   const deduped: ItemsInterestRecord[] = [];
   for (const record of records) {
-    const existingIndex = deduped.findIndex(item =>
-      (record.id && item.id && record.id === item.id) ||
-      (interestNameKey(item.name) && interestNameKey(item.name) === interestNameKey(record.name) &&
-        interestServerKey(item.server) && interestServerKey(item.server) === interestServerKey(record.server)));
+    const existingIndex = deduped.findIndex(item => item.id === record.id);
     if (existingIndex < 0) { deduped.push(record); continue; }
     const existing = deduped[existingIndex];
     deduped[existingIndex] = {
-      id: existing.id || record.id,
+      id: existing.id,
       name: existing.name || record.name,
       server: existing.server || record.server,
     };
@@ -1426,6 +1413,15 @@ export function loadItemsInterestRecords(uid: string): ItemsInterestRecord[] {
  */
 export const BAZAAR_ITEMS_INTERESTS_UPDATED_EVENT = "bazaar-items-interests-updated";
 
+/**
+ * Teto de registros gravados (133ª): registros de leilões ENCERRADOS nunca
+ * mais batem (ids de Bazaar não se repetem), então o acervo só cresce — o
+ * teto descarta os registros MAIS ANTIGOS (início do array; marcações novas
+ * entram sempre no fim) e mantém o localStorage enxuto sem apagar nenhuma
+ * marcação recente legítima.
+ */
+const ITEMS_INTEREST_MAX_RECORDS = 500;
+
 export function saveItemsInterestRecords(uid: string, records: ItemsInterestRecord[]): void {
   const clean = (records || [])
     .map(record => ({
@@ -1433,7 +1429,9 @@ export function saveItemsInterestRecords(uid: string, records: ItemsInterestReco
       name: String(record?.name ?? "").trim(),
       server: String(record?.server ?? "").trim(),
     }))
-    .filter(record => record.id || (record.name && record.server));
+    // 133ª: sem id não há marcação (o match é exclusivamente por id).
+    .filter(record => record.id)
+    .slice(-ITEMS_INTEREST_MAX_RECORDS);
   saveUIState(itemsInterestsKey(uid), clean);
   try {
     if (typeof window !== "undefined") {
@@ -1448,9 +1446,10 @@ export function isItemsInterestMarked(records: ItemsInterestRecord[], target: It
 }
 
 /**
- * Marca/desmarca o interesse deste personagem. Desmarcar remove TODOS os
- * registros que batem (inclusive legados por id e duplicados por nome) —
- * nunca sobra marcação fantasma.
+ * Marca/desmarca o interesse NESTE leilão (match por id — 133ª). Desmarcar
+ * remove todos os registros com o mesmo id (inclusive legados) — nunca
+ * sobra marcação fantasma; marcar grava o registro com nome/servidor como
+ * metadados de exibição.
  */
 export function toggleItemsInterestRecord(records: ItemsInterestRecord[], target: ItemsInterestTarget): ItemsInterestRecord[] {
   const current = records || [];
@@ -1465,10 +1464,13 @@ export function toggleItemsInterestRecord(records: ItemsInterestRecord[], target
 }
 
 /**
- * PROMOÇÃO DOS REGISTROS a partir de uma consulta: registros legados (só id)
- * reencontrados ganham nome+servidor; registros cujo personagem voltou com
- * LEILÃO NOVO ganham o id atual (os alertas de encerramento usam o id do
- * leilão vivo). Retorna a lista promovida e se algo mudou (o chamador só
+ * ENRIQUECIMENTO dos registros a partir de uma consulta (133ª): registros
+ * legados (só id) reencontrados PELO MESMO id ganham nome+servidor como
+ * metadados de exibição. O id do registro NUNCA muda — a versão anterior
+ * (71ª) transplantava o id do leilão NOVO para o registro antigo quando o
+ * personagem voltava re-leiloado, fazendo o interesse "herdar" o novo
+ * leilão; a regra atual proíbe exatamente isso: novo id de Bazaar sempre
+ * começa sem interesses. Retorna a lista e se algo mudou (o chamador só
  * regrava quando `changed`).
  */
 export function upgradeItemsInterestRecords(
@@ -1477,14 +1479,14 @@ export function upgradeItemsInterestRecords(
 ): { records: ItemsInterestRecord[]; changed: boolean } {
   let changed = false;
   const upgraded = (records || []).map(record => {
+    // Match EXCLUSIVAMENTE pelo id do leilão — mesma regra do matcher.
     const match = (characters || []).find(character => itemsInterestMatches(record, character));
     if (!match) return record;
-    const nextId = String(match.id || "").trim() || record.id;
     const nextName = record.name || String(match.name || "").trim();
     const nextServer = record.server || String(match.server || "").trim();
-    if (nextId === record.id && nextName === record.name && nextServer === record.server) return record;
+    if (nextName === record.name && nextServer === record.server) return record;
     changed = true;
-    return { id: nextId, name: nextName, server: nextServer };
+    return { id: record.id, name: nextName, server: nextServer };
   });
   return { records: upgraded, changed };
 }
