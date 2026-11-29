@@ -1,5 +1,6 @@
 import { doc, setDoc } from "firebase/firestore";
 import { db } from "../firebase/config";
+import { bazaarCharacterKey } from "../utils/bazaarCharacterKey";
 
 // ============================================================================
 // ESPELHOS FIRESTORE DO WATCHER DE TELEGRAM (131ª)
@@ -11,13 +12,18 @@ import { db } from "../firebase/config";
 // (localStorage) do que ESTE dispositivo já gravou:
 //
 //   1. `bazaarItemValues/{uid}` — "Valor dos Itens" do modal "Ver" da guia
-//      Quests, POR USUÁRIO. UMA gravação consolidada ao FECHAR o modal (ou
-//      desmontar com ele aberto) e SOMENTE quando o valor mudou em relação
-//      ao último gravado — nunca por tecla, nunca duplicada. O watcher lê o
-//      doc do PRÓPRIO destinatário para compor a mensagem (o valor de um
-//      usuário jamais aparece para outro). A limpeza acompanha a rotação da
-//      lista oficial (bazaarListCleanup) — ids de leilão mortos somem no
-//      backend sem custo no cliente.
+//      Quests, POR USUÁRIO, com entradas chaveadas pela IDENTIDADE
+//      `nome|servidor` (132ª — bazaarCharacterKey): o id de leilão morre a
+//      cada repostagem e fazia a personalização "sumir"; a identidade
+//      sobrevive a rotações, novas consultas e saídas/retornos da lista.
+//      UMA gravação consolidada ao FECHAR o modal (ou desmontar com ele
+//      aberto) e SOMENTE quando o valor mudou em relação ao último gravado
+//      — nunca por tecla, nunca duplicada. O watcher lê o doc do PRÓPRIO
+//      destinatário para compor a mensagem (o valor de um usuário jamais
+//      aparece para outro). O backend NÃO apaga mais estes docs na rotação
+//      — apenas APARA cada um ao teto de 300 entradas (bazaarListCleanup);
+//      o cache local guarda 250 (< 300): o cliente esquece antes do backend
+//      e regrava sozinho quando preciso.
 //
 //   2. `bazaarItemsWatch/{uid}` — espelho da guia "Personagens com Itens"
 //      (EXCLUSIVA do Boss; as Rules rejeitam qualquer outro papel). UM doc
@@ -38,8 +44,12 @@ const ITEM_VALUES_SENT_KEY_PREFIX = "rubinot_bazaar_item_values_sent_";
 /** Hash local do último espelho gravado em `bazaarItemsWatch`. */
 const ITEMS_WATCH_HASH_KEY_PREFIX = "rubinot_bazaar_items_watch_hash_";
 
-/** Teto do cache de valores enviados (ids de leilão rotacionam diariamente). */
-const ITEM_VALUES_CACHE_MAX = 300;
+/**
+ * Teto do cache local — MENOR que o teto de 300 que o bazaarListCleanup
+ * apara no backend: se o backend descartar uma entrada antiga, o cache já a
+ * esqueceu antes e o próximo fechamento do modal regrava normalmente.
+ */
+const ITEM_VALUES_CACHE_MAX = 250;
 
 export interface QuestsViewItemValue {
   /** Total (kk) exibido no modal "Ver" — personalizado ou automático. */
@@ -49,26 +59,23 @@ export interface QuestsViewItemValue {
 }
 
 interface SentValuesCache {
-  /** Versão da lista oficial a que o cache pertence. */
-  v: string;
-  entries: { [auctionId: string]: { kk: number; rc: number | null; atMs: number } };
+  /** Entradas por IDENTIDADE `nome|servidor` (bazaarCharacterKey). */
+  entries: { [charKey: string]: { kk: number; rc: number | null; atMs: number } };
 }
 
-/**
- * O cache é POR VERSÃO da lista oficial: a rotação apaga o doc no backend
- * (bazaarListCleanup) e pode reutilizar ids de leilão — um cache de versão
- * diferente é descartado para a regravação acontecer na lista nova.
- */
-function readSentValuesCache(uid: string, listVersion: string): SentValuesCache {
-  const empty: SentValuesCache = { v: listVersion, entries: {} };
+function readSentValuesCache(uid: string): SentValuesCache {
+  const empty: SentValuesCache = { entries: {} };
   try {
     const raw = localStorage.getItem(`${ITEM_VALUES_SENT_KEY_PREFIX}${uid}`);
     const parsed = raw ? JSON.parse(raw) : null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
-    if (String(parsed.v || "") !== listVersion) return empty;
+    // Formato 131ª ({v, entries} por id de leilão) descartado de propósito:
+    // as chaves mudaram para identidade — regravar uma vez é barato e
+    // garante que o backend ganhe as entradas no formato novo.
+    if (typeof parsed.v === "string") return empty;
     const entries = parsed.entries;
     return entries && typeof entries === "object" && !Array.isArray(entries)
-      ? { v: listVersion, entries }
+      ? { entries }
       : empty;
   } catch {
     return empty;
@@ -82,44 +89,45 @@ function writeSentValuesCache(uid: string, cache: SentValuesCache): void {
     const trimmed = entries.length > ITEM_VALUES_CACHE_MAX
       ? Object.fromEntries(entries.sort((a, b) => b[1].atMs - a[1].atMs).slice(0, ITEM_VALUES_CACHE_MAX))
       : cache.entries;
-    localStorage.setItem(`${ITEM_VALUES_SENT_KEY_PREFIX}${uid}`, JSON.stringify({ v: cache.v, entries: trimmed }));
+    localStorage.setItem(`${ITEM_VALUES_SENT_KEY_PREFIX}${uid}`, JSON.stringify({ entries: trimmed }));
   } catch { /* cache é acessório — no pior caso haverá uma regravação igual */ }
 }
 
 /**
- * Persiste o "Valor dos Itens" de UM leilão visto no modal "Ver" — chamada
- * SOMENTE ao fechar o modal/desmontar o painel. Valor idêntico ao último
- * gravado por este dispositivo (nesta versão da lista) → ZERO escritas. A
- * gravação usa merge por entrada (`values.{auctionId}`): valores de outros
- * leilões/dispositivos do MESMO usuário nunca são sobrescritos.
+ * Persiste o "Valor dos Itens" de UM personagem visto no modal "Ver" —
+ * chamada SOMENTE ao fechar o modal/desmontar o painel. A entrada é
+ * chaveada pela IDENTIDADE `nome|servidor` (bazaarCharacterKey — 132ª):
+ * sobrevive a rotações da lista e repostagens do leilão. Valor idêntico ao
+ * último gravado por este dispositivo → ZERO escritas. A gravação usa merge
+ * por entrada (`values.{charKey}`): valores de outros personagens/
+ * dispositivos do MESMO usuário nunca são sobrescritos.
  */
 export async function persistQuestsViewItemValue(
   uid: string,
-  auctionId: string,
-  listVersion: string,
+  characterName: string,
+  server: string,
   value: QuestsViewItemValue,
 ): Promise<void> {
   const targetUid = String(uid || "").trim();
-  const targetAuction = String(auctionId || "").trim();
-  if (!targetUid || !targetAuction || !db) return;
+  const charKey = bazaarCharacterKey(characterName, server);
+  if (!targetUid || !charKey || !db) return;
   const kk = Number(value.kk);
   if (!Number.isFinite(kk) || kk < 0) return;
   const rc = value.rc !== null && Number.isFinite(Number(value.rc)) && Number(value.rc) >= 0
     ? Math.floor(Number(value.rc))
     : null;
 
-  const version = String(listVersion || "");
-  const cache = readSentValuesCache(targetUid, version);
-  const sent = cache.entries[targetAuction];
+  const cache = readSentValuesCache(targetUid);
+  const sent = cache.entries[charKey];
   if (sent && sent.kk === kk && sent.rc === rc) return; // nada mudou — sem write
 
   try {
     const nowMs = Date.now();
     await setDoc(doc(db, ITEM_VALUES_COLLECTION, targetUid), {
-      values: { [targetAuction]: { kk, rc, updatedAtMs: nowMs } },
+      values: { [charKey]: { kk, rc, updatedAtMs: nowMs } },
       updatedAtMs: nowMs,
     }, { merge: true });
-    cache.entries[targetAuction] = { kk, rc, atMs: nowMs };
+    cache.entries[charKey] = { kk, rc, atMs: nowMs };
     writeSentValuesCache(targetUid, cache);
   } catch { /* offline/sem permissão: o valor local continua valendo */ }
 }

@@ -161,6 +161,89 @@ export function formatRcLabel(rc: number | null | undefined): string {
   return `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ".")} RC`;
 }
 
+// ── "Valor dos Itens" — resolução personalizado → fallback (132ª) ──────────
+
+/**
+ * IDENTIDADE ESTÁVEL de personagem: `nome|servidor` normalizado — ESPELHO
+ * EXATO de bazaarCharacterKey (src/utils/bazaarCharacterKey.ts). É a chave
+ * das entradas de `bazaarItemValues/{uid}.values`: o id de leilão morre a
+ * cada repostagem, a identidade não (um personagem tem UM leilão por vez).
+ */
+export function bazaarCharacterValueKey(name?: string | null, server?: string | null): string {
+  const normalizedName = String(name || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const normalizedServer = String(server || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!normalizedName || !normalizedServer) return "";
+  return `${normalizedName}|${normalizedServer}`;
+}
+
+/** Conversão kk → RC — espelho EXATO de computeItemRC (utils/itemSale.ts). */
+export function computeItemRcCore(rateKk: number, totalKk: number): number {
+  if (!Number.isFinite(rateKk) || rateKk <= 0) return 0;
+  if (!Number.isFinite(totalKk) || totalKk <= 0) return 0;
+  return Math.floor((totalKk / rateKk) * 1000);
+}
+
+/**
+ * Relevância do resultado de itens — espelho EXATO de hasRelevantLoot
+ * (utils/bazaarItemsDetailView.ts): ao menos UM item encontrado OU Ouro
+ * acima de 1kk. Sem relevância a coluna mostra "—" — o fallback da mensagem
+ * segue a MESMA regra (nunca manda "0 RC" para personagem sem dados).
+ */
+export function hasRelevantLootCore(matchCount: number, goldKk: number): boolean {
+  const gold = Number(goldKk || 0);
+  return Number(matchCount || 0) > 0 || (Number.isFinite(gold) && gold > 1);
+}
+
+export interface ResolveItemsValueInput {
+  /**
+   * Entrada personalizada do PRÓPRIO destinatário (doc bazaarItemValues
+   * dele): { kk, rc } gravados ao fechar o modal "Ver". Ausente/undefined =
+   * SEM personalização (cai no fallback) — nunca confundir com kk/rc = 0,
+   * que são valores personalizados VÁLIDOS.
+   */
+  personalized?: { kk?: unknown; rc?: unknown } | null;
+  /**
+   * Total CALCULADO pela consulta, embutido na lista oficial
+   * (itemsTotalKk) — já filtrado por hasRelevantLootCore pelo chamador.
+   * null = sem dados de itens para este personagem.
+   */
+  fallbackTotalKk: number | null;
+  /** Cotação global do servidor (appSettings/global.serverCoinRates); 0 = sem. */
+  coinRate: number;
+}
+
+/**
+ * Resolve o RC da mensagem na ORDEM exigida:
+ *   1. personalizado: rc gravado pelo usuário (inclusive 0); se o rc foi
+ *      gravado null (sem cotação na hora do fechamento), converte o kk
+ *      PERSONALIZADO dele pela cotação global atual — o TOTAL continua
+ *      sendo o do usuário, nunca recalculado com valores de terceiros;
+ *   2. fallback: total calculado da consulta × cotação global do servidor;
+ *   3. sem dados/sem cotação → null (a mensagem mostra "—").
+ */
+export function resolveItemsValueRc(input: ResolveItemsValueInput): number | null {
+  const personalized = input.personalized;
+  if (personalized && typeof personalized === "object") {
+    const rc = Number(personalized.rc);
+    if (personalized.rc !== null && personalized.rc !== undefined && Number.isFinite(rc) && rc >= 0) {
+      return Math.floor(rc);
+    }
+    const kk = Number(personalized.kk);
+    if (personalized.kk !== null && personalized.kk !== undefined && Number.isFinite(kk) && kk >= 0) {
+      if (kk === 0) return 0; // total personalizado zero → 0 RC, com ou sem cotação
+      if (input.coinRate > 0) return computeItemRcCore(input.coinRate, kk);
+      // kk personalizado sem NENHUMA cotação: melhor o fallback nulo do que
+      // inventar conversão — cai para o padrão abaixo (mesma situação).
+    }
+  }
+  const fallbackKk = input.fallbackTotalKk;
+  if (fallbackKk !== null && fallbackKk !== undefined && Number.isFinite(Number(fallbackKk)) && Number(fallbackKk) >= 0) {
+    if (Number(fallbackKk) === 0) return 0;
+    if (input.coinRate > 0) return computeItemRcCore(input.coinRate, Number(fallbackKk));
+  }
+  return null;
+}
+
 export interface TelegramEndingMessageInput {
   name: string;
   level: number;
@@ -244,6 +327,15 @@ export interface WatchCharacter {
    * é por usuário (bazaarItemValues) e o chamador o injeta no plano depois.
    */
   itemsValueRc?: number | null;
+  /**
+   * Campos de itens EMBUTIDOS na lista oficial (canal de quests) — base do
+   * FALLBACK do "Valor dos Itens" quando o usuário não personalizou:
+   * `itemsTotalKk` é o total CALCULADO na consulta (o mesmo exibido por
+   * padrão na coluna); matchesCount/goldKk alimentam hasRelevantLootCore.
+   */
+  itemsTotalKk?: number | null;
+  itemsGoldKk?: number;
+  itemsMatchesCount?: number;
 }
 
 export interface WatchUserPrefs {

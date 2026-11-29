@@ -58,6 +58,18 @@ import {
 import { openExternalUrl } from "../utils/openExternal";
 import { recordLastBidSnapshot, removeLastBidSnapshot } from "../utils/bazaarLastBids";
 import { syncBazaarItemsWatchMirror, type BazaarItemsWatchRow } from "../services/bazaarTelegramWatchService";
+import { bazaarCharacterKey } from "../utils/bazaarCharacterKey";
+
+/**
+ * 132ª — CHAVE dos ajustes de Total do modal Detalhes: IDENTIDADE
+ * `nome|servidor` (bazaarCharacterKey), com fallback para a chave antiga
+ * (id de leilão). O id morre a cada repostagem — chaveado por ele, o ajuste
+ * "sumia" quando o personagem voltava em uma NOVA consulta; a identidade o
+ * acompanha em novas consultas, reordenações e saídas/retornos.
+ */
+function itemsAdjustCharKey(ref: { id?: string; url?: string; name?: string; server?: string }): string {
+  return bazaarCharacterKey(ref?.name, ref?.server) || String(ref?.id || ref?.url || ref?.name || "");
+}
 // PERSISTÊNCIA do "Valor Itens (KK)" na lista oficial (`bazaar/current`):
 // ao FINAL de cada consulta de itens, os totais/itens de cada personagem são
 // embutidos no próprio personagem da lista oficial — é assim que os demais
@@ -919,6 +931,32 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
   useEffect(() => {
     setDetailTotalsByChar(readItemsDetailTotals(currentUid));
   }, [currentUid]);
+  // 132ª — MIGRAÇÃO única das chaves LEGADAS (id de leilão) para a
+  // IDENTIDADE `nome|servidor`: quando a consulta carregada ainda contém o
+  // leilão da chave antiga, o sub-mapa é movido para a identidade (que
+  // sobrevive às próximas consultas/repostagens). Regrava SOMENTE quando
+  // algo migrou — sem loops e sem escrita ociosa; nada é apagado além da
+  // chave antiga movida.
+  useEffect(() => {
+    if (!lastQuery) return;
+    setDetailTotalsByChar(current => {
+      let changed = false;
+      const next = { ...current };
+      (lastQuery.results || []).forEach(result => {
+        const legacyKey = String(result.id || result.url || result.name || "");
+        const identity = bazaarCharacterKey(result.name, result.server);
+        if (!identity || !legacyKey || legacyKey === identity) return;
+        const legacyEntry = next[legacyKey];
+        if (!legacyEntry) return;
+        if (!next[identity]) next[identity] = legacyEntry;
+        delete next[legacyKey];
+        changed = true;
+      });
+      if (!changed) return current;
+      saveItemsDetailTotals(currentUid, next);
+      return next;
+    });
+  }, [currentUid, lastQuery]);
   // ── Cotação do RC do servidor — edição no modal "Detalhes" ───────────────
   // Edita a MESMA configuração persistente usada pela Lista de Itens
   // (appSettings/global.serverCoinRates), para o servidor do personagem exibido.
@@ -931,7 +969,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    *  novas consultas, mesmo que a ordem dos matches mude. */
   const detailTotalKey = (index: number) => detailTotalKeyAt(detailResult?.matches || [], index);
   /** Chave do PERSONAGEM aberto no modal (mesma identidade usada na tabela). */
-  const detailCharKey = detailResult ? String(detailResult.id || detailResult.url || detailResult.name || "") : "";
+  const detailCharKey = detailResult ? itemsAdjustCharKey(detailResult) : "";
   /**
    * Ajustes do personagem ABERTO no modal — derivado do mapa persistido.
    * Cada personagem tem o próprio sub-mapa: editar um nunca afeta os outros.
@@ -992,7 +1030,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * altera os dados persistidos/publicados da consulta.
    */
   const rowDisplayTotalsInfo = (result: BazaarItemsCharacterResult): { kk: number; adjusted: boolean } => {
-    const charKey = String(result.id || result.url || result.name || "");
+    const charKey = itemsAdjustCharKey(result);
     const overrides = charKey ? detailTotalsByChar[charKey] : undefined;
     if (!overrides || Object.keys(overrides).length === 0) {
       return { kk: effectiveTotalKk(result), adjusted: false };

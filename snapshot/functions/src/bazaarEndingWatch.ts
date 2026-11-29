@@ -7,10 +7,13 @@ import {
   DEFAULT_TIMEZONE_OFFSET_MINUTES,
   DEFAULT_ENDING_ID_PREFIX,
   ITEMS_ENDING_ID_PREFIX,
+  bazaarCharacterValueKey,
   buildTelegramEndingMessage,
   endingDocMarkerId,
+  hasRelevantLootCore,
   normalizeEndingMs,
   planBazaarEndingWork,
+  resolveItemsValueRc,
   telegramMarkerBlocksSend,
   telegramMarkerId,
   type EndingNotificationPlan,
@@ -43,9 +46,11 @@ if (getApps().length === 0) {
 //
 // DUAS ORIGENS (131ª):
 //   • QUESTS (lista oficial): interesses do agregado `bazaarInterests/current`
-//     cruzados com `bazaar/current` (quests embutidas na publicação; o RC vem
-//     de `bazaarItemValues/{uid}` — persistência do modal "Ver", lida SÓ para
-//     quem tem envio devido neste tick).
+//     cruzados com `bazaar/current` (quests embutidas na publicação). O RC:
+//     1º o PERSONALIZADO de `bazaarItemValues/{uid}` (modal "Ver"; entrada
+//     por IDENTIDADE `nome|servidor` — sobrevive à repostagem), 2º FALLBACK
+//     com o total CALCULADO embutido (itemsTotalKk) × cotação global do
+//     servidor — leituras SÓ para quem tem envio devido neste tick (132ª).
 //   • ITENS ("Personagens com Itens", EXCLUSIVO DO BOSS): espelho por dono em
 //     `bazaarItemsWatch/{uid}` (gravado pelo próprio painel, Rules só Boss),
 //     já com RC/quests resolvidos por linha. Canal doc/FCM DESLIGADO de
@@ -145,7 +150,36 @@ function toWatchCharacter(raw: unknown): WatchCharacter {
     itemsValueRc: typeof data.itemsValueRc === "number" && Number.isFinite(data.itemsValueRc)
       ? Number(data.itemsValueRc)
       : null,
+    // Campos de itens EMBUTIDOS pela publicação (fallback do Valor dos
+    // Itens). Ausência ≠ zero: sem itemsTotalKk numérico não há fallback.
+    itemsTotalKk: typeof data.itemsTotalKk === "number" && Number.isFinite(data.itemsTotalKk)
+      ? Number(data.itemsTotalKk)
+      : null,
+    itemsGoldKk: Number(data.itemsGoldKk || 0),
+    itemsMatchesCount: Array.isArray(data.itemsMatches) ? data.itemsMatches.length : 0,
   };
+}
+
+/**
+ * Cotações GLOBAIS por servidor (appSettings/global.serverCoinRates) — a
+ * MESMA fonte da coluna RC do painel. Espelho de sanitizeCoinRates +
+ * getServerCoinRate do frontend: só pares chave→número finito > 0 valem; a
+ * chave é o nome do servidor normalizado em minúsculas (serverKey).
+ */
+function toServerCoinRates(raw: unknown): Record<string, number> {
+  const clean: Record<string, number> = {};
+  Object.entries(record(raw)).forEach(([key, value]) => {
+    const rate = Number(value);
+    const normalized = String(key || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (normalized && Number.isFinite(rate) && rate > 0) clean[normalized] = rate;
+  });
+  return clean;
+}
+
+function serverRateOf(rates: Record<string, number>, server: string): number {
+  const key = String(server || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const rate = key ? rates[key] : undefined;
+  return Number.isFinite(rate) && (rate as number) > 0 ? (rate as number) : 0;
 }
 
 function toWatchPrefs(raw: unknown): WatchUserPrefs {
@@ -478,25 +512,51 @@ export const bazaarEndingWatch = onSchedule(
     let telegramPlans = [...questsPlan.telegramPlans, ...itemsTelegramPlans];
     if (notificationPlans.length === 0 && telegramPlans.length === 0) return;
 
-    // 5. "Valor dos Itens" (RC) do canal de QUESTS: doc `bazaarItemValues`
-    //    do PRÓPRIO destinatário, lido SÓ para quem tem envio devido agora
-    //    (o canal de itens já traz o RC resolvido no espelho).
+    // 5. "Valor dos Itens" (RC) do canal de QUESTS — ordem exigida (132ª):
+    //    1º o valor PERSONALIZADO do PRÓPRIO destinatário (bazaarItemValues,
+    //    entrada por IDENTIDADE `nome|servidor` — sobrevive à repostagem do
+    //    leilão; o id legado continua aceito na transição); 2º FALLBACK com
+    //    o total CALCULADO embutido na lista (itemsTotalKk, o mesmo da
+    //    coluna) × cotação global do servidor. Leituras SÓ quando há envio
+    //    devido neste tick: docs de valores dos destinatários + 1 doc de
+    //    cotações (o canal de itens já traz o RC resolvido no espelho).
     const questValueUids = Array.from(new Set(questsPlan.telegramPlans.map(plan => plan.userId)));
     if (questValueUids.length > 0) {
-      const valueSnaps = await getAllChunked(
-        questValueUids.map(uid => firestore.collection(ITEM_VALUES_COLLECTION).doc(uid)),
-      );
+      const [valueSnaps, settingsSnap] = await Promise.all([
+        getAllChunked(questValueUids.map(uid => firestore.collection(ITEM_VALUES_COLLECTION).doc(uid))),
+        firestore.collection("appSettings").doc("global").get(),
+      ]);
       const valuesByUid: Record<string, Record<string, unknown>> = {};
       valueSnaps.forEach(snap => {
         if (snap.exists) valuesByUid[snap.id] = record(record(snap.data()).values);
       });
+      const coinRates = toServerCoinRates(
+        settingsSnap.exists ? record(settingsSnap.data()).serverCoinRates : undefined,
+      );
+      const candidateById = new Map(questCandidates.map(character => [character.id, character]));
       telegramPlans = telegramPlans.map(plan => {
         if (!questsPlan.telegramPlans.includes(plan)) return plan;
-        const entry = record(valuesByUid[plan.userId]?.[plan.auctionId]);
-        const rc = Number(entry.rc);
+        const values = valuesByUid[plan.userId];
+        const identityKey = bazaarCharacterValueKey(plan.name, plan.server);
+        // Identidade primeiro; id de leilão depois (entradas gravadas pela
+        // versão anterior, ainda válidas enquanto o leilão não rotaciona).
+        const rawEntry = (identityKey && values?.[identityKey]) || values?.[plan.auctionId];
+        const personalized = rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
+          ? (rawEntry as { kk?: unknown; rc?: unknown })
+          : null;
+        const character = candidateById.get(plan.auctionId);
+        const fallbackTotalKk = character
+          && typeof character.itemsTotalKk === "number"
+          && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
+          ? character.itemsTotalKk
+          : null;
         return {
           ...plan,
-          itemsValueRc: Number.isFinite(rc) && entry.rc !== null && entry.rc !== undefined ? rc : null,
+          itemsValueRc: resolveItemsValueRc({
+            personalized,
+            fallbackTotalKk,
+            coinRate: serverRateOf(coinRates, plan.server),
+          }),
         };
       });
     }

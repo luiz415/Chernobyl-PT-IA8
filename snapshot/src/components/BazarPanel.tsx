@@ -28,8 +28,21 @@ import { copyTextToClipboard } from "../utils/clipboard";
 // 105ª: badge "Encerra" e núcleo "Valor Itens/modal Ver" movidos para
 // módulos próprios (fonte única com o modal "Próximo Bid" do rodapé).
 import { AuctionEndBadge, isAuctionStillActive } from "./AuctionEndBadge";
-import { hasRelevantLoot, itemsViewFromAuction, itemsViewFromLocalResult, questsViewAdjustedTotalKk, questsViewItemKey, readQuestsViewOverrides, saveQuestsViewOverrides, type AuctionWithEmbeddedItems, type QuestsItemsDetailView, type QuestsViewOverride, type QuestsViewOverridesMap } from "../utils/bazaarItemsDetailView";
+import { hasRelevantLoot, itemsViewFromAuction, itemsViewFromLocalResult, questsViewAdjustedTotalKk, questsViewItemKey, readQuestsViewOverrides, reconcileQuestsViewOverrides, saveQuestsViewOverrides, type AuctionWithEmbeddedItems, type QuestsItemsDetailView, type QuestsViewOverride, type QuestsViewOverridesMap } from "../utils/bazaarItemsDetailView";
 import { persistQuestsViewItemValue } from "../services/bazaarTelegramWatchService";
+import { bazaarCharacterKey } from "../utils/bazaarCharacterKey";
+
+/**
+ * 132ª — CHAVE da personalização do modal "Ver": IDENTIDADE `nome|servidor`
+ * (estável entre rotações/repostagens), com fallback para a chave antiga
+ * (id de leilão) quando nome/servidor faltarem. É a MESMA identidade usada
+ * nas entradas de `bazaarItemValues/{uid}` lidas pelo watcher do Telegram.
+ */
+function questsOverrideKeyFor(ref: { name?: string; server?: string }, fallbackKey = ""): string {
+  return bazaarCharacterKey(ref?.name, ref?.server) || fallbackKey;
+}
+
+
 import { recordLastBidSnapshot, removeLastBidSnapshot, removeLastBidSnapshotsByAuctionKeys } from "../utils/bazaarLastBids";
 // Reexportação de compatibilidade: o BazaarItemsPanel importa o badge daqui.
 export { AuctionEndBadge };
@@ -1984,8 +1997,9 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
       // O valor digitado virou a cotação OFICIAL: a personalização local do
       // Coin deste personagem deixa de existir (campo passa a casar com o
       // padrão). Itens/Ouro personalizados não são tocados.
-      if (result.saved && view.auctionKey) {
-        updateQuestsViewOverride(view.auctionKey, prev => ({ ...prev, coinRateKk: undefined }));
+      if (result.saved) {
+        const overrideKey = questsOverrideKeyFor(view, String(view.auctionKey || ""));
+        if (overrideKey) updateQuestsViewOverride(overrideKey, prev => ({ ...prev, coinRateKk: undefined }));
       }
     } catch (error) {
       // Nada além do espelho local pode ter mudado; valores dos demais
@@ -2198,7 +2212,9 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   ) {
     const localResult = itemsResultByAuctionKey.get(auctionKey);
     const itemsView = localResult ? itemsViewFromLocalResult(localResult) : itemsViewFromAuction(auction);
-    const viewOverride = questsViewOverrides[auctionKey];
+    // 132ª: personalização indexada pela IDENTIDADE do personagem (o id de
+    // leilão continua sendo a chave do resultado local acima e do snapshot).
+    const viewOverride = questsViewOverrides[questsOverrideKeyFor(auction, auctionKey)];
     const adjustedTotal = itemsView ? questsViewAdjustedTotalKk(itemsView, viewOverride) : null;
     const coinRate = typeof viewOverride?.coinRateKk === "number" && viewOverride.coinRateKk > 0
       ? viewOverride.coinRateKk
@@ -2231,16 +2247,16 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     const view = questsItemsDetailResult;
     const uid = currentUser?.uid || "";
     if (!view || demoMode || !uid) return;
-    const auctionKey = String(view.auctionKey || "");
-    if (!auctionKey) return;
-    const override = questsViewOverrides[auctionKey];
+    // 132ª: entrada chaveada pela IDENTIDADE nome|servidor (o serviço a
+    // calcula) — sobrevive à rotação/repostagem; o backend não apaga mais.
+    const override = questsViewOverrides[questsOverrideKeyFor(view, String(view.auctionKey || ""))];
     const adjusted = questsViewAdjustedTotalKk(view, override);
     // MESMA prioridade de cotação da coluna/snapshot: personalizada do
     // modal > cotação persistida do servidor; sem cotação válida, RC = null.
     const coinRate = typeof override?.coinRateKk === "number" && override.coinRateKk > 0
       ? override.coinRateKk
       : getServerCoinRate(readLocalCoinRates(), view.server);
-    void persistQuestsViewItemValue(uid, auctionKey, readOfficialBazaarCache()?.metadata?.version || "", {
+    void persistQuestsViewItemValue(uid, view.name, view.server, {
       kk: adjusted.kk,
       rc: coinRate > 0 ? computeItemRC(coinRate, adjusted.kk) : null,
     });
@@ -2278,14 +2294,21 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     if (items) cleaned.items = items;
     const next = { ...questsViewOverrides };
     if (Object.keys(cleaned).length === 0) delete next[auctionKey];
-    else next[auctionKey] = cleaned;
+    else next[auctionKey] = { ...cleaned, updatedAtMs: Date.now() }; // carimbo p/ retenção da poda (132ª)
     persistQuestsViewOverrides(next);
   };
 
-  // DESCARTE AUTOMÁTICO: a personalização permanece enquanto o personagem
-  // continuar na lista atual. Com uma lista carregada, qualquer chave sem
-  // leilão correspondente é removida — nunca mantém configurações de
-  // personagens que já saíram. Lista vazia/não hidratada não poda nada.
+  // DESCARTE AUTOMÁTICO (132ª — poda com MIGRAÇÃO e RETENÇÃO):
+  //   • MIGRAÇÃO única: entradas legadas chaveadas por ID DE LEILÃO são
+  //     re-chaveadas para a IDENTIDADE `nome|servidor` quando o leilão ainda
+  //     está na lista (o id identifica o personagem uma última vez);
+  //   • RETENÇÃO: personagem AUSENTE da lista NÃO perde mais a
+  //     personalização na hora — a entrada permanece pela janela de
+  //     QUESTS_OVERRIDE_RETENTION_MS e é reencontrada quando ele volta
+  //     (repostagens ganham id novo, a identidade é a mesma); só expira
+  //     quem está ausente E sem edição dentro da janela;
+  //   • TETO: as mais antigas saem primeiro acima de QUESTS_OVERRIDE_MAX
+  //     entradas — o mapa nunca cresce sem limite.
   //
   // CORREÇÃO (perda de personalizações): a poda SÓ pode rodar depois que o
   // efeito de hidratação do mount definiu a lista REALMENTE atual. O estado
@@ -2294,12 +2317,11 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   // efeito de hidratação — declarado DEPOIS deste — é quem a substitui pela
   // lista oficial (`readOfficialBazaarCache()`), a mesma exibida na tabela e
   // sobre a qual o usuário editou. Sem o gate `bazaarListHydratedRef`, a
-  // poda rodava no primeiro ciclo contra a lista defasada e APAGAVA os
+  // poda rodava no primeiro ciclo contra a lista defasada e mexia nos
   // overrides dos personagens da lista atual a cada reinício/remontagem.
-  // Também deixa de depender de `questsViewOverrides` (lia snapshot do
-  // closure e rodava a cada edição): o mapa atual vem de um ref espelho e o
-  // efeito dispara apenas quando a LISTA muda — o único evento que pode
-  // tornar uma chave obsoleta.
+  // Também não depende de `questsViewOverrides` (leria snapshot do closure a
+  // cada edição): o mapa atual vem de um ref espelho e o efeito dispara
+  // apenas quando a LISTA muda — o único evento que altera chaves.
   const bazaarListHydratedRef = useRef(false);
   const questsViewOverridesRef = useRef(questsViewOverrides);
   questsViewOverridesRef.current = questsViewOverrides;
@@ -2308,13 +2330,12 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     if (!bazaarListHydratedRef.current) return;
     const auctions = result?.auctions || [];
     if (auctions.length === 0) return;
-    const liveKeys = new Set(auctions.map(a => getAuctionKey(a)));
-    const current = questsViewOverridesRef.current;
-    const staleKeys = Object.keys(current).filter(key => !liveKeys.has(key));
-    if (staleKeys.length === 0) return;
-    const next = { ...current };
-    staleKeys.forEach(key => { delete next[key]; });
-    persistQuestsViewOverrides(next);
+    const { next, changed } = reconcileQuestsViewOverrides(
+      questsViewOverridesRef.current,
+      auctions.map(a => ({ identityKey: questsOverrideKeyFor(a), legacyKey: getAuctionKey(a) })),
+      Date.now(),
+    );
+    if (changed) persistQuestsViewOverrides(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.auctions, demoMode]);
 
@@ -2323,7 +2344,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   useEffect(() => {
     const view = questsItemsDetailResult;
     if (!view) return;
-    const ovr = (view.auctionKey && questsViewOverrides[view.auctionKey]) || {};
+    const ovr = questsViewOverrides[questsOverrideKeyFor(view, String(view.auctionKey || ""))] || {};
     const items: Record<string, string> = {};
     view.matches.forEach((match, index) => {
       const key = questsViewItemKey(index, match.foundName);
@@ -5373,7 +5394,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                           // também espelha o modal (override local > cotação
                           // do servidor). Sem cotação → só o kk (sem
                           // parênteses), nunca inventa conversão.
-                          const viewOverride = questsViewOverrides[auctionKey];
+                          const viewOverride = questsViewOverrides[questsOverrideKeyFor(itemsView, auctionKey)];
                           const { kk: displayKk, adjusted } = questsViewAdjustedTotalKk(itemsView, viewOverride);
                           const rowCoinRate = typeof viewOverride?.coinRateKk === "number" && viewOverride.coinRateKk > 0
                             ? viewOverride.coinRateKk
@@ -5406,7 +5427,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                               <button
                                 type="button"
                                 onClick={() => setQuestsItemsDetailResult({ ...itemsView, auctionKey })}
-                                title="Ver os itens e o Ouro encontrados para este personagem — com conversão para RC e personalização LOCAL de valores (nada é gravado no Firestore)"
+                                title="Ver os itens e o Ouro encontrados para este personagem — com conversão para RC e personalização de valores só sua (ao fechar, o TOTAL é salvo na sua conta para o alerta do Telegram)"
                                 className="inline-flex items-center gap-1 rounded border border-fuchsia-500/30 bg-fuchsia-500/10 px-1.5 py-0.5 text-[9px] font-black text-fuchsia-300 hover:bg-fuchsia-500/20 transition-colors cursor-pointer"
                               >
                                 Ver
@@ -5534,7 +5555,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                             // — o valor pago nunca é reduzido. Sem itens com
                             // valor ou sem cotação ⇒ linha informativa com o
                             // motivo (nenhum valor inventado).
-                            const itemsSnapshotPreview = buildPurchaseItemsSnapshot(itemsResultByAuctionKey.get(auctionKey), auction, questsViewOverrides[auctionKey]);
+                            const itemsSnapshotPreview = buildPurchaseItemsSnapshot(itemsResultByAuctionKey.get(auctionKey), auction, questsViewOverrides[questsOverrideKeyFor(auction, auctionKey)]);
                             const itemsKk = itemsSnapshotPreview
                               ? (typeof itemsSnapshotPreview.manualTotalKk === "number" && itemsSnapshotPreview.manualTotalKk > 0 ? itemsSnapshotPreview.manualTotalKk : itemsSnapshotPreview.totalKk)
                               : 0;
@@ -5563,7 +5584,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                   // leilão (valores de item/Ouro) são importadas
                                   // junto — o que o usuário vê no "Ver" é o que
                                   // chega a Meus Personagens.
-                                  const purchaseItems = buildPurchaseItemsSnapshot(itemsResultByAuctionKey.get(auctionKey), auction, questsViewOverrides[auctionKey]);
+                                  const purchaseItems = buildPurchaseItemsSnapshot(itemsResultByAuctionKey.get(auctionKey), auction, questsViewOverrides[questsOverrideKeyFor(auction, auctionKey)]);
                                   const response = onAddCharacterFromBazaar?.({
                                     name: auction.name || "",
                                     level: auction.level || 0,
@@ -5635,7 +5656,9 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
           personagem continuar na lista atual e descartadas quando ele sai. */}
       {questsItemsDetailResult && (() => {
         const view = questsItemsDetailResult;
-        const viewKey = view.auctionKey || "";
+        // 132ª: a personalização é indexada pela IDENTIDADE do personagem
+        // (nome|servidor) — sobrevive a novas consultas e repostagens.
+        const viewKey = questsOverrideKeyFor(view, view.auctionKey || "");
         const coinParsed = parseQuestsViewNumber(questsViewInputs.coin);
         const viewCoinRate = coinParsed !== null && coinParsed > 0 ? coinParsed : 0;
         const autoGoldKk = Number(view.goldKk || 0);
@@ -5690,7 +5713,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                     <ServerNameBadge server={view.server} />
                   </span>
                 )}
-                <span className="inline-flex items-center rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-bold text-slate-400 flex-shrink-0" title="Os ajustes feitos aqui (Coin, itens e Ouro) valem só para você e nunca mudam a visualização de outros usuários. Ao fechar, apenas o TOTAL é salvo na sua conta (uma única gravação) para o alerta do Telegram usar o SEU valor. São descartados quando o personagem sai da lista atual.">
+                <span className="inline-flex items-center rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-bold text-slate-400 flex-shrink-0" title="Os ajustes feitos aqui (Coin, itens e Ouro) valem só para você e nunca mudam a visualização de outros usuários. Ao fechar, apenas o TOTAL é salvo na sua conta (uma única gravação) para o alerta do Telegram usar o SEU valor. Os ajustes acompanham o PERSONAGEM (nome + servidor): continuam valendo em novas consultas e quando ele sai e volta à lista.">
                   Edição local
                 </span>
               </div>

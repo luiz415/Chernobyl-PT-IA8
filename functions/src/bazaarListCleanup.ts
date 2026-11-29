@@ -35,8 +35,10 @@ const firestore = getFirestore();
 
 const NOTIFY_STATE_COLLECTION = "notifyState";
 const NOTIFICATIONS_COLLECTION = "notifications";
-/** Valores do modal "Ver" por usuário (131ª) — indexados por id de leilão. */
+/** Valores do modal "Ver" por usuário — entradas por `nome|servidor` (132ª). */
 const ITEM_VALUES_COLLECTION = "bazaarItemValues";
+/** Teto de entradas por doc de valores (> cache local de 250 do cliente). */
+const ITEM_VALUES_MAX_ENTRIES = 300;
 
 /** Prefixo dos marcadores do watcher de leilões (canal de quests). */
 const BAZAAR_ENDING_MARKER_PREFIX = "bazaar_ending_";
@@ -100,21 +102,40 @@ export const bazaarListCleanup = onDocumentWritten(
       logger.warn("Bazaar: falha ao limpar notificações antigas", { error: String(error) });
     }
 
-    // 3. Valores do modal "Ver" (131ª): indexados por ID DE LEILÃO, que morre
-    //    com a rotação — os docs inteiros viram lixo quando a lista troca.
-    //    Apagar aqui (1×/dia, um doc por usuário que personalizou) evita
-    //    crescimento sem limite e poupa o cliente de qualquer poda remota.
-    //    `bazaarItemsWatch` NÃO entra: a guia de itens tem consulta própria,
-    //    independente da rotação da lista oficial (as linhas expiram pelo
-    //    próprio fim do leilão e cada regravação substitui o doc).
+    // 3. Valores do modal "Ver" (132ª): as entradas são chaveadas pela
+    //    IDENTIDADE `nome|servidor` — estável entre rotações/repostagens —
+    //    então os docs NÃO são apagados (apagar era a causa-raiz de
+    //    notificações sem "Valor dos Itens": a personalização morria com a
+    //    lista). Aqui apenas APARAMOS cada doc ao teto de entradas, das mais
+    //    antigas para as mais novas (updatedAtMs), para o doc nunca crescer
+    //    sem limite. O teto (300) é MAIOR que o cache local do cliente
+    //    (250): o cliente "esquece" antes do backend e regrava sozinho.
+    //    `bazaarItemsWatch` NÃO entra: a guia de itens tem consulta própria
+    //    (linhas expiram pelo fim do leilão; cada regravação substitui o doc).
     try {
       const valuesSnap = await firestore
         .collection(ITEM_VALUES_COLLECTION)
         .limit(MAX_DOCS_PER_TARGET)
         .get();
-      await deleteInBatches(valuesSnap.docs.map(doc => doc.ref), "valores do modal Ver da lista anterior");
+      let trimmed = 0;
+      for (const docSnap of valuesSnap.docs) {
+        const data = docSnap.data() as { values?: unknown };
+        const values = data?.values && typeof data.values === "object" && !Array.isArray(data.values)
+          ? (data.values as Record<string, { updatedAtMs?: unknown }>)
+          : {};
+        const entries = Object.entries(values);
+        if (entries.length <= ITEM_VALUES_MAX_ENTRIES) continue;
+        const kept = Object.fromEntries(
+          entries
+            .sort((a, b) => Number(b[1]?.updatedAtMs || 0) - Number(a[1]?.updatedAtMs || 0))
+            .slice(0, ITEM_VALUES_MAX_ENTRIES),
+        );
+        await docSnap.ref.set({ values: kept, updatedAtMs: Date.now() });
+        trimmed += 1;
+      }
+      if (trimmed > 0) logger.info("Bazaar: valores do modal Ver aparados ao teto", { trimmed });
     } catch (error) {
-      logger.warn("Bazaar: falha ao limpar valores do modal Ver", { error: String(error) });
+      logger.warn("Bazaar: falha ao aparar valores do modal Ver", { error: String(error) });
     }
   },
 );

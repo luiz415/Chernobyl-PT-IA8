@@ -65,11 +65,15 @@ export interface QuestsItemsDetailView {
 
 // ── MODAL "VER" — PERSONALIZAÇÃO LOCAL DE VALORES ───────────────────────────
 // O usuário pode ajustar, SOMENTE para si: o valor do Coin usado na conversão
-// para RC, o valor considerado de cada item e o valor do Ouro. NADA disso é
-// gravado no Firestore nem afeta outros usuários: vive no localStorage deste
-// dispositivo (chave por usuário) e é DESCARTADO automaticamente quando o
-// personagem deixa de existir na lista atual (poda contra os leilões
-// presentes — nunca acumula personagens removidos indefinidamente).
+// para RC, o valor considerado de cada item e o valor do Ouro. Os ajustes
+// vivem no localStorage deste dispositivo (chave por usuário) e nunca afetam
+// outros usuários; apenas o TOTAL consolidado é espelhado em
+// `bazaarItemValues/{uid}` ao fechar o modal (alerta do Telegram — 131ª).
+// 132ª: o mapa é indexado pela IDENTIDADE `nome|servidor` do personagem
+// (bazaarCharacterKey) — o id de leilão morre a cada repostagem e fazia a
+// personalização "sumir" quando o personagem voltava em nova consulta. A
+// poda retém entradas de personagens AUSENTES por uma janela de tempo
+// (saída e retorno preservados) e descarta só as ausentes E antigas.
 // A conversão kk → RC usa a MESMA função canônica do aplicativo
 // (computeItemRC: floor(kk ÷ cotação × 1000); cotação = quantos k equivalem
 // a 1000 RC — idêntica à guia Itens).
@@ -80,6 +84,13 @@ export interface QuestsViewOverride {
   goldKk?: number;
   /** Valor (kk) personalizado por item — chave `${índice}:${nome}`. */
   items?: Record<string, number>;
+  /**
+   * Última edição (132ª) — alimenta a RETENÇÃO da poda: personagem que SAI
+   * da lista mantém a personalização por uma janela de tempo e a reencontra
+   * ao voltar; só entradas ausentes E antigas são descartadas. Nunca conta
+   * como personalização (os predicados olham só coin/ouro/itens).
+   */
+  updatedAtMs?: number;
 }
 export type QuestsViewOverridesMap = Record<string, QuestsViewOverride>;
 const BAZAR_QUESTS_VIEW_OVERRIDES_KEY_PREFIX = "rubinot_bazaar_quests_view_overrides_";
@@ -116,6 +127,82 @@ export function saveQuestsViewOverrides(uid: string | undefined, overrides: Ques
 }
 export function questsViewItemKey(index: number, foundName: string): string {
   return `${index}:${foundName}`;
+}
+
+// ── RECONCILIAÇÃO do mapa de personalizações contra a lista atual (132ª) ────
+
+/**
+ * Janela de RETENÇÃO para personagem AUSENTE da lista: a personalização
+ * sobrevive à saída e é reencontrada no retorno (novas consultas e
+ * repostagens); expira só quem está ausente E sem edição nesta janela.
+ */
+export const QUESTS_OVERRIDE_RETENTION_MS = 45 * 24 * 60 * 60 * 1000;
+/** Teto de entradas do mapa local (as mais antigas saem primeiro). */
+export const QUESTS_OVERRIDE_MAX = 400;
+
+export interface QuestsOverridesLiveAuction {
+  /** IDENTIDADE `nome|servidor` (bazaarCharacterKey) — vazia é ignorada. */
+  identityKey: string;
+  /** Chave LEGADA (id de leilão — getAuctionKey) para a migração única. */
+  legacyKey: string;
+}
+
+/**
+ * Reconciliação PURA do mapa de personalizações do modal "Ver" contra a
+ * lista carregada — chamada pelo efeito de poda do BazarPanel:
+ *   1. identidade VIVA na lista → mantém;
+ *   2. chave LEGADA (id de leilão) de leilão ainda listado → MIGRA para a
+ *      identidade (sem sobrescrever entrada já existente nela);
+ *   3. identidade AUSENTE → retém dentro da janela (carimba as sem data);
+ *      chaves legadas de leilões fora da lista não têm como voltar e saem;
+ *   4. teto global — acima dele as MAIS ANTIGAS saem primeiro.
+ * Devolve `changed: false` quando nada mudou (o chamador não regrava).
+ */
+export function reconcileQuestsViewOverrides(
+  current: QuestsViewOverridesMap,
+  liveAuctions: QuestsOverridesLiveAuction[],
+  nowMs: number,
+): { next: QuestsViewOverridesMap; changed: boolean } {
+  const liveIdentityKeys = new Set<string>();
+  const identityByLegacyKey = new Map<string, string>();
+  liveAuctions.forEach(live => {
+    const identity = String(live.identityKey || "");
+    if (!identity) return;
+    liveIdentityKeys.add(identity);
+    const legacyKey = String(live.legacyKey || "");
+    if (legacyKey && legacyKey !== identity) identityByLegacyKey.set(legacyKey, identity);
+  });
+  let changed = false;
+  const next: QuestsViewOverridesMap = {};
+  Object.entries(current).forEach(([key, entry]) => {
+    if (liveIdentityKeys.has(key)) { next[key] = entry; return; }
+    const migratedKey = identityByLegacyKey.get(key);
+    if (migratedKey) {
+      changed = true;
+      if (!next[migratedKey] && !current[migratedKey]) {
+        next[migratedKey] = { ...entry, updatedAtMs: Number(entry.updatedAtMs || 0) || nowMs };
+      }
+      return;
+    }
+    if (key.includes("|")) {
+      const stampedAt = Number(entry.updatedAtMs || 0);
+      if (!stampedAt) {
+        next[key] = { ...entry, updatedAtMs: nowMs };
+        changed = true;
+        return;
+      }
+      if (nowMs - stampedAt <= QUESTS_OVERRIDE_RETENTION_MS) { next[key] = entry; return; }
+    }
+    changed = true; // expirada/legada morta: descarta
+  });
+  const keys = Object.keys(next);
+  if (keys.length > QUESTS_OVERRIDE_MAX) {
+    keys
+      .sort((a, b) => Number(next[a].updatedAtMs || 0) - Number(next[b].updatedAtMs || 0))
+      .slice(0, keys.length - QUESTS_OVERRIDE_MAX)
+      .forEach(key => { delete next[key]; changed = true; });
+  }
+  return { next, changed };
 }
 
 /**

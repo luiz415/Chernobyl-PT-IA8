@@ -434,11 +434,13 @@ service cloud.firestore {
       allow read, write: if isAuth() && request.auth.uid == userId;
     }
     // ── Valor dos Itens personalizado (modal "Ver" da guia Quests, 131ª) ───
-    // UM doc por usuário com o mapa `values` (auctionId → { totalKk, rc }).
-    // Gravado em ESCRITA ÚNICA consolidada ao fechar o modal; lido pelo
-    // watcher (Admin SDK) para compor a mensagem do Telegram com o valor DO
-    // PRÓPRIO destinatário. Cada usuário só enxerga/edita o seu — nunca o
-    // valor global nem o de outro usuário.
+    // UM doc por usuário com o mapa `values`, chaveado pela IDENTIDADE
+    // `nome|servidor` do personagem (132ª — sobrevive à rotação da lista e
+    // à repostagem do leilão): entrada { kk, rc, updatedAtMs }. Gravado em
+    // ESCRITA ÚNICA consolidada ao fechar o modal; lido pelo watcher
+    // (Admin SDK) para compor a mensagem do Telegram com o valor DO PRÓPRIO
+    // destinatário. Cada usuário só enxerga/edita o seu — nunca o valor
+    // global nem o de outro usuário.
     match /bazaarItemValues/{userId} {
       allow read, write: if isAuth() && request.auth.uid == userId;
     }
