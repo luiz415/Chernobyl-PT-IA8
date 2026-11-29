@@ -27,6 +27,12 @@ export interface TelegramSendResult {
   /** Mensagem aceita pelo Telegram. */
   ok: boolean;
   /**
+   * message_id devolvido pelo sendMessage (134ª) — identifica a mensagem no
+   * chat para o fluxo "Responder → Comprado" (marcador tgmsg_{chatId}_{id}).
+   * 0 quando o Telegram não devolveu o campo.
+   */
+  messageId?: number;
+  /**
    * Classificação do erro quando `ok` é false:
    *   • "blocked"  — usuário bloqueou o bot/apagou o chat (403 ou 400
    *     "chat not found"): erro DEFINITIVO → desfazer o vínculo;
@@ -85,7 +91,13 @@ export async function sendTelegramMessage(params: {
       payload = (await response.json()) as Record<string, unknown>;
     } catch { /* corpo não-JSON: classifica só pelo status HTTP */ }
 
-    if (response.ok && payload.ok === true) return { ok: true };
+    if (response.ok && payload.ok === true) {
+      const result = payload.result && typeof payload.result === "object"
+        ? (payload.result as { message_id?: unknown })
+        : {};
+      const messageId = Number(result.message_id || 0);
+      return { ok: true, messageId: Number.isFinite(messageId) && messageId > 0 ? Math.floor(messageId) : 0 };
+    }
 
     const errorCode = Number(payload.error_code || response.status || 0);
     const description = String(payload.description || "").slice(0, 200);

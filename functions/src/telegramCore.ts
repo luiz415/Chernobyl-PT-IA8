@@ -409,6 +409,13 @@ export interface EndingTelegramPlan {
   markerId: string;
   userId: string;
   chatId: string;
+  /**
+   * Canal de ORIGEM do alerta (134ª): "quest" = lista oficial (Tenho
+   * Interesse), "item" = espelho da guia Personagens com Itens. Viaja no
+   * marcador `tgmsg` para a importação de compra reconstruir o personagem
+   * pelas MESMAS fontes da guia correspondente.
+   */
+  origin: "quest" | "item";
   auctionId: string;
   auctionEndMs: number;
   name: string;
@@ -543,6 +550,7 @@ export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEn
         markerId: tgMarkerId,
         userId: uid,
         chatId,
+        origin: idPrefix === ITEMS_ENDING_ID_PREFIX ? "item" : "quest",
         auctionId,
         auctionEndMs,
         name,
@@ -576,6 +584,21 @@ export interface ParsedTelegramCommand {
   username: string;
   firstName: string;
   text: string;
+  /**
+   * RESPOSTA (134ª): quando o usuário usa "Responder" numa mensagem, o update
+   * traz a mensagem original em `reply_to_message`. O id dela identifica QUAL
+   * notificação foi respondida (marcador `tgmsg_{chatId}_{messageId}` gravado
+   * no envio); 0 = mensagem sem resposta.
+   */
+  replyToMessageId: number;
+  /**
+   * URLs dos botões inline da mensagem RESPONDIDA (`reply_to_message.
+   * reply_markup` é campo documentado do objeto Message do Bot API) —
+   * fallback para recuperar o id do leilão de notificações enviadas ANTES
+   * do marcador existir (o botão "ABRIR PERSONAGEM NO BAZAAR" carrega a URL
+   * com o id).
+   */
+  replyUrls: string[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -597,16 +620,32 @@ export function parseTelegramUpdate(update: unknown): ParsedTelegramCommand {
   const chat = asRecord(message.chat);
   const from = asRecord(message.from);
   const chatId = chat.id !== undefined && chat.id !== null ? String(chat.id) : "";
-  const none: ParsedTelegramCommand = { kind: "none", chatId: "", startPayload: "", username: "", firstName: "", text: "" };
+  const none: ParsedTelegramCommand = { kind: "none", chatId: "", startPayload: "", username: "", firstName: "", text: "", replyToMessageId: 0, replyUrls: [] };
   if (!chatId) return none;
   if (String(chat.type || "") !== "private") return none;
   const text = String(message.text || "").trim();
+  // Mensagem RESPONDIDA (reply_to_message): id + URLs dos botões inline.
+  const replied = asRecord(message.reply_to_message);
+  const repliedId = Number(replied.message_id || 0);
+  const replyUrls: string[] = [];
+  const keyboard = asRecord(replied.reply_markup).inline_keyboard;
+  if (Array.isArray(keyboard)) {
+    keyboard.forEach(row => {
+      if (!Array.isArray(row)) return;
+      row.forEach(button => {
+        const url = String(asRecord(button).url || "").trim();
+        if (url) replyUrls.push(url);
+      });
+    });
+  }
   const base: Omit<ParsedTelegramCommand, "kind"> = {
     chatId,
     startPayload: "",
     username: String(from.username || ""),
     firstName: String(from.first_name || ""),
     text,
+    replyToMessageId: Number.isFinite(repliedId) && repliedId > 0 ? Math.floor(repliedId) : 0,
+    replyUrls,
   };
   if (!text) return { ...base, kind: "other" };
   // Comandos aceitam o sufixo @NomeDoBot (padrão do Telegram).
@@ -699,4 +738,391 @@ export function unknownCommandMessage(): string {
     "",
     "A vinculação é feita pelo aplicativo: Configurar Notificações → Vincular Telegram.",
   ].join("\n");
+}
+
+// ============================================================================
+// IMPORTAÇÃO DE COMPRA VIA TELEGRAM (134ª) — núcleo PURO e testável.
+// ============================================================================
+//
+// FLUXO: o usuário usa "Responder" numa notificação de leilão enviada pelo
+// bot e escreve "Comprado". O webhook identifica a notificação pelo marcador
+// `notifyState/tgmsg_{chatId}_{messageId}` (gravado NO ENVIO com o payload
+// CONGELADO do personagem — funciona mesmo com o leilão já encerrado ou fora
+// da lista), conduz uma conversa curta (conta → valor pago → confirmação,
+// com cancelamento a qualquer momento e expiração automática) e, ao
+// confirmar, grava a pendência em `telegramImports/{uid}`. O APLICATIVO
+// materializa a importação no próximo login/foco chamando o MESMO
+// addCharacterFromBazaar do botão "+" do Painel Bazaar — nenhuma regra de
+// negócio é duplicada e a lista pessoal (doc único de autoridade do cliente)
+// nunca sofre escrita concorrente do backend.
+//
+// Tudo aqui é puro (decisões + textos); Firestore/Bot API ficam no webhook.
+// ============================================================================
+
+/** Prefixo dos marcadores notificação→personagem (um por mensagem enviada). */
+export const PURCHASE_MSG_MARKER_PREFIX = "tgmsg_";
+/** Validade do marcador: a compra pode ser respondida até 30 dias depois. */
+export const PURCHASE_MSG_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Conversa de importação abandonada expira sozinha (verificado na próxima mensagem). */
+export const PENDING_IMPORT_TTL_MS = 15 * 60 * 1000;
+/** Mesmo limite do formulário "+" do app (conta ≤ 40 caracteres). */
+export const PURCHASE_ACCOUNT_MAX_LENGTH = 40;
+
+/** Id determinístico do marcador: lookup por GET direto, sem query/índice. */
+export function purchaseMsgMarkerId(chatId: string, messageId: number): string {
+  return `${PURCHASE_MSG_MARKER_PREFIX}${String(chatId || "").trim()}_${Math.floor(Number(messageId) || 0)}`;
+}
+
+/**
+ * Payload CONGELADO no envio da notificação — exatamente o que a mensagem
+ * exibiu. `itemsValueRc` é informativo (o app recalcula na materialização
+ * com as fontes locais; este fica de registro/resumo da conversa).
+ */
+export interface TelegramPurchasePayload {
+  origin: "quest" | "item";
+  auctionId: string;
+  name: string;
+  level: number;
+  vocation: string;
+  server: string;
+  soulwarCompleted: boolean | null;
+  sanguineCompleted: boolean | null;
+  cryptCompleted: boolean | null;
+  itemsValueRc: number | null;
+}
+
+function questStateFrom(value: unknown): boolean | null {
+  return value === true ? true : value === false ? false : null;
+}
+
+/** Sanitiza o payload lido do marcador (doc externo = sempre validar). */
+export function purchasePayloadFromDoc(raw: unknown): TelegramPurchasePayload | null {
+  const data = asRecord(raw);
+  const name = String(data.name || "").trim();
+  const auctionId = String(data.auctionId || "").trim();
+  if (!name || !auctionId) return null;
+  const rc = Number(data.itemsValueRc);
+  return {
+    origin: data.origin === "item" ? "item" : "quest",
+    auctionId,
+    name,
+    level: Math.max(0, Math.floor(Number(data.level) || 0)),
+    vocation: String(data.vocation || "").trim(),
+    server: String(data.server || "").trim(),
+    soulwarCompleted: questStateFrom(data.soulwarCompleted),
+    sanguineCompleted: questStateFrom(data.sanguineCompleted),
+    cryptCompleted: questStateFrom(data.cryptCompleted),
+    itemsValueRc: Number.isFinite(rc) && rc >= 0 ? Math.floor(rc) : null,
+  };
+}
+
+/**
+ * Id do leilão a partir das URLs dos botões da mensagem respondida —
+ * MESMA extração do app (último segmento numérico do caminho, ex.:
+ * https://rubinot.com.br/bazaar/12345). Fallback para notificações antigas.
+ */
+export function extractAuctionIdFromUrls(urls: string[]): string {
+  for (const raw of urls || []) {
+    const clean = String(raw || "").split("#")[0].split("?")[0];
+    if (!/rubinot\./i.test(clean)) continue; // só URLs do Bazaar
+    const segments = clean.split("/").map(part => part.trim()).filter(Boolean);
+    for (let index = segments.length - 1; index >= 0; index -= 1) {
+      if (/^\d+$/.test(segments[index])) return segments[index];
+    }
+  }
+  return "";
+}
+
+// ── Reconhecimento de texto (gatilho e etapas) ──────────────────────────────
+
+/** "Comprado" (com ou sem /) dispara a importação — caixa-insensível. */
+export function isPurchaseTriggerText(text: string): boolean {
+  return /^\/?comprado\s*$/i.test(String(text || "").trim());
+}
+
+export function isCancelText(text: string): boolean {
+  return /^\/?(cancelar|cancel|n[aã]o)\s*$/i.test(String(text || "").trim());
+}
+
+export function isConfirmText(text: string): boolean {
+  return /^\/?(sim|confirmar|confirmo|ok)\s*$/i.test(String(text || "").trim());
+}
+
+/**
+ * Valor pago em RC — MESMAS regras do formulário "+" do app
+ * (getBazaarInlinePurchaseValidationError): somente dígitos, inteiro seguro
+ * ≥ 0. Tolera separadores de milhar na digitação ("15.000" → 15000).
+ */
+export function parsePaidValueText(text: string): number | null {
+  const digits = String(text || "").trim().replace(/[.,\s]/g, "");
+  if (!digits || !/^\d+$/.test(digits)) return null;
+  const value = Number(digits);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Resolve a escolha de conta: número da lista (1..N) ou nome digitado
+ * (regra do app: não vazio, ≤ 40 chars). null = entrada inválida.
+ */
+export function resolveAccountChoice(text: string, accounts: string[]): string | null {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return null;
+  if (/^\d{1,3}$/.test(trimmed)) {
+    const index = Number(trimmed) - 1;
+    if (index >= 0 && index < (accounts || []).length) return accounts[index];
+    // Número fora da lista: o usuário pode ter contas "numéricas" — só
+    // aceita como nome se não parecer uma escolha de índice inválida.
+    if ((accounts || []).length > 0) return null;
+  }
+  if (trimmed.length > PURCHASE_ACCOUNT_MAX_LENGTH) return null;
+  return trimmed;
+}
+
+/** Espelho EXATO do dedupe por nome do app (normalizeBazaarCharacterNameForCompare). */
+export function purchaseNameKey(name: string): string {
+  return String(name || "").trim().toLowerCase();
+}
+
+// ── Estado da conversa (campo `pendingImport` em telegramLinks/{uid}) ───────
+
+export interface PendingTelegramImport {
+  stage: "account" | "value" | "confirm";
+  payload: TelegramPurchasePayload;
+  /** Id do marcador tgmsg que originou a conversa ("" = fallback sem marcador). */
+  markerDocId: string;
+  /** Contas já cadastradas na lista pessoal (apresentadas numeradas). */
+  accounts: string[];
+  account: string;
+  valueRc: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+/** Lê/valida o estado persistido; expirado ou corrompido = inexistente. */
+export function readPendingImport(raw: unknown, nowMs: number): { pending: PendingTelegramImport | null; expired: boolean } {
+  const data = asRecord(raw);
+  const payload = purchasePayloadFromDoc(data.payload);
+  const stage = String(data.stage || "");
+  if (!payload || (stage !== "account" && stage !== "value" && stage !== "confirm")) {
+    return { pending: null, expired: false };
+  }
+  const expiresAtMs = Number(data.expiresAtMs || 0);
+  if (!Number.isFinite(expiresAtMs) || nowMs >= expiresAtMs) return { pending: null, expired: true };
+  return {
+    pending: {
+      stage,
+      payload,
+      markerDocId: String(data.markerDocId || ""),
+      accounts: Array.isArray(data.accounts) ? (data.accounts as unknown[]).map(item => String(item || "")).filter(Boolean).slice(0, 50) : [],
+      account: String(data.account || ""),
+      valueRc: Math.max(0, Math.floor(Number(data.valueRc) || 0)),
+      createdAtMs: Number(data.createdAtMs || 0),
+      expiresAtMs,
+    },
+    expired: false,
+  };
+}
+
+export function beginPendingImport(params: {
+  payload: TelegramPurchasePayload;
+  markerDocId: string;
+  accounts: string[];
+  nowMs: number;
+}): PendingTelegramImport {
+  return {
+    stage: "account",
+    payload: params.payload,
+    markerDocId: String(params.markerDocId || ""),
+    accounts: (params.accounts || []).slice(0, 50),
+    account: "",
+    valueRc: 0,
+    createdAtMs: params.nowMs,
+    expiresAtMs: params.nowMs + PENDING_IMPORT_TTL_MS,
+  };
+}
+
+/** Resultado puro de UM passo da conversa — o webhook só executa a decisão. */
+export type PendingImportStep =
+  | { action: "cancelled"; reply: string }
+  | { action: "retry"; reply: string }
+  | { action: "advance"; pending: PendingTelegramImport; reply: string }
+  | { action: "confirmed"; account: string; valueRc: number; reply: string };
+
+/**
+ * Avança a conversa com a mensagem recebida. NUNCA grava nada — devolve a
+ * decisão (novo estado/registro/cancelamento) e o texto de resposta.
+ */
+export function advancePendingImport(pending: PendingTelegramImport, text: string): PendingImportStep {
+  if (isCancelText(text)) {
+    return { action: "cancelled", reply: purchaseCancelledMessage() };
+  }
+  if (pending.stage === "account") {
+    const account = resolveAccountChoice(text, pending.accounts);
+    if (!account) return { action: "retry", reply: purchaseAccountRetryMessage(pending.accounts) };
+    const next: PendingTelegramImport = { ...pending, stage: "value", account };
+    return { action: "advance", pending: next, reply: purchaseValueMessage(account) };
+  }
+  if (pending.stage === "value") {
+    const value = parsePaidValueText(text);
+    if (value === null) return { action: "retry", reply: purchaseValueRetryMessage() };
+    const next: PendingTelegramImport = { ...pending, stage: "confirm", valueRc: value };
+    return { action: "advance", pending: next, reply: purchaseSummaryMessage(next) };
+  }
+  // stage === "confirm"
+  if (isConfirmText(text)) {
+    return { action: "confirmed", account: pending.account, valueRc: pending.valueRc, reply: purchaseDoneMessage(pending.payload.name) };
+  }
+  return { action: "retry", reply: purchaseConfirmRetryMessage() };
+}
+
+// ── Pendência gravada em `telegramImports/{uid}` (consumida pelo app) ───────
+
+export interface TelegramImportEntry {
+  /** Id único da solicitação (dedupe no consumo do app). */
+  requestId: string;
+  origin: "quest" | "item";
+  auctionId: string;
+  name: string;
+  level: number;
+  vocation: string;
+  server: string;
+  soulwarCompleted: boolean | null;
+  sanguineCompleted: boolean | null;
+  cryptCompleted: boolean | null;
+  /** RC exibido na notificação (informativo — o app recalcula localmente). */
+  itemsValueRc: number | null;
+  account: string;
+  valorPago: number;
+  requestedAtMs: number;
+}
+
+export function buildImportEntry(params: {
+  pending: PendingTelegramImport;
+  account: string;
+  valueRc: number;
+  nowMs: number;
+}): TelegramImportEntry {
+  const { payload } = params.pending;
+  return {
+    requestId: params.pending.markerDocId || `tgimport_${payload.auctionId}_${params.nowMs}`,
+    origin: payload.origin,
+    auctionId: payload.auctionId,
+    name: payload.name,
+    level: payload.level,
+    vocation: payload.vocation,
+    server: payload.server,
+    soulwarCompleted: payload.soulwarCompleted,
+    sanguineCompleted: payload.sanguineCompleted,
+    cryptCompleted: payload.cryptCompleted,
+    itemsValueRc: payload.itemsValueRc,
+    account: params.account,
+    valorPago: params.valueRc,
+    requestedAtMs: params.nowMs,
+  };
+}
+
+// ── Textos da conversa (fonte única, testável) ──────────────────────────────
+
+function purchaseHeader(payload: TelegramPurchasePayload): string {
+  const level = payload.level > 0 ? ` (Lv ${payload.level}${payload.vocation ? ` ${escapeTelegramHtml(payload.vocation)}` : ""})` : "";
+  return `🛒 <b>Importar compra:</b> ${escapeTelegramHtml(payload.name)}${level} — ${escapeTelegramHtml(payload.server || "—")}`;
+}
+
+export function purchaseAccountsMessage(payload: TelegramPurchasePayload, accounts: string[]): string {
+  const lines = [purchaseHeader(payload), ""];
+  if ((accounts || []).length > 0) {
+    lines.push("Em qual <b>conta</b> o personagem foi comprado? Responda com o número ou digite o nome:");
+    accounts.forEach((account, index) => lines.push(`${index + 1}) ${escapeTelegramHtml(account)}`));
+  } else {
+    lines.push("Em qual <b>conta</b> o personagem foi comprado? Digite o nome da conta (até 40 caracteres):");
+  }
+  lines.push("", "Envie <b>Cancelar</b> a qualquer momento para desistir.");
+  return lines.join("\n");
+}
+
+export function purchaseAccountRetryMessage(accounts: string[]): string {
+  return (accounts || []).length > 0
+    ? `⚠️ Conta inválida. Responda com um número de 1 a ${accounts.length} ou digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres). Ou envie <b>Cancelar</b>.`
+    : `⚠️ Conta inválida. Digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) ou envie <b>Cancelar</b>.`;
+}
+
+export function purchaseValueMessage(account: string): string {
+  return [
+    `Conta: <b>${escapeTelegramHtml(account)}</b> ✅`,
+    "",
+    "Qual foi o <b>valor pago em RC</b>? Responda somente com números (ex.: 15000).",
+  ].join("\n");
+}
+
+export function purchaseValueRetryMessage(): string {
+  return "⚠️ Valor inválido. O valor pago deve conter somente números (em RC, ex.: 15000). Ou envie <b>Cancelar</b>.";
+}
+
+export function purchaseSummaryMessage(pending: PendingTelegramImport): string {
+  const { payload } = pending;
+  const lines = [
+    "📋 <b>Confirme a importação:</b>",
+    "",
+    `<b>Personagem:</b> ${escapeTelegramHtml(payload.name)}`,
+    `<b>Level:</b> ${payload.level > 0 ? payload.level : "—"}`,
+    `<b>Vocação:</b> ${escapeTelegramHtml(payload.vocation || "—")}`,
+    `<b>Servidor:</b> ${escapeTelegramHtml(payload.server || "—")}`,
+    `<b>Conta:</b> ${escapeTelegramHtml(pending.account)}`,
+    `<b>Valor pago:</b> ${pending.valueRc.toLocaleString("de-DE")} RC`,
+  ];
+  if (payload.itemsValueRc !== null) {
+    lines.push(`<b>Valor dos Itens:</b> ${escapeTelegramHtml(formatRcLabel(payload.itemsValueRc))}`);
+  }
+  lines.push("", "Responda <b>Sim</b> para confirmar ou <b>Cancelar</b> para desistir.");
+  return lines.join("\n");
+}
+
+export function purchaseConfirmRetryMessage(): string {
+  return "Responda <b>Sim</b> para confirmar a importação ou <b>Cancelar</b> para desistir.";
+}
+
+export function purchaseDoneMessage(name: string): string {
+  return [
+    `✅ <b>Compra registrada!</b>`,
+    "",
+    `<b>${escapeTelegramHtml(name)}</b> entra na sua lista pessoal automaticamente na próxima vez que você abrir o Chernobyl PT — com conta, valor pago, quests e itens importados como no botão "+" do Painel Bazaar.`,
+  ].join("\n");
+}
+
+export function purchaseCancelledMessage(): string {
+  return "❌ Importação cancelada. Nada foi registrado.";
+}
+
+export function purchaseExpiredMessage(): string {
+  return "⌛ A conversa de importação anterior expirou. Responda <b>Comprado</b> novamente na notificação do personagem para recomeçar.";
+}
+
+export function purchaseLinkRequiredMessage(): string {
+  return [
+    "⚠️ Este chat não está vinculado a nenhuma conta do Chernobyl PT.",
+    "",
+    "Abra o aplicativo → <b>Configurar Notificações</b> → <b>Vincular Telegram</b> e toque no link gerado. Depois responda <b>Comprado</b> novamente na notificação.",
+  ].join("\n");
+}
+
+export function purchaseReplyRequiredMessage(): string {
+  return [
+    "Para importar um personagem comprado, use a função <b>Responder</b> do Telegram na notificação do personagem (a mensagem \"LEILÃO PRÓXIMO DO ENCERRAMENTO\") e escreva <b>Comprado</b>.",
+  ].join("\n");
+}
+
+export function purchaseNotFoundMessage(): string {
+  return [
+    "⚠️ Não foi possível identificar o personagem desta mensagem.",
+    "",
+    "Os dados do leilão não estão mais disponíveis (notificação muito antiga). Adicione o personagem pelo botão \"+\" da coluna Comprado no Painel Bazaar do aplicativo.",
+  ].join("\n");
+}
+
+export function purchaseAlreadyImportedMessage(name: string): string {
+  return `✅ A compra de <b>${escapeTelegramHtml(name)}</b> já foi registrada por esta notificação. Nada foi duplicado.`;
+}
+
+export function purchaseAlreadyInListMessage(name: string): string {
+  return `ℹ️ <b>${escapeTelegramHtml(name)}</b> já está na sua lista pessoal — nada a importar.`;
 }
