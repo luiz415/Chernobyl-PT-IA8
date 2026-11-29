@@ -471,6 +471,18 @@ service cloud.firestore {
       allow read, update: if false;
       allow delete: if isAuth() && resource.data.uid == request.auth.uid;
     }
+    // ── Telegram: fila de compras registradas pelo bot (134ª) ──────────────
+    // O webhook (Admin SDK) grava aqui a compra confirmada na conversa
+    // "Responder → Comprado"; o APP do dono consome no login/foco e importa
+    // pela MESMA função do botão "+" do Painel Bazaar, depois apaga/apara.
+    // O cliente NUNCA cria/edita pendências (impediria forjar importações);
+    // o update é permitido SÓ ao dono para REMOVER entradas já processadas
+    // (o doc continua sendo dele; o backend regrava por cima quando houver
+    // nova compra). Pendências de outros usuários são invisíveis.
+    match /telegramImports/{userId} {
+      allow read, update, delete: if isAuth() && isApproved() && request.auth.uid == userId;
+      allow create: if false;
+    }
     // ── Telegram: vínculo uid ↔ chat_id (gravado SÓ pelo backend) ──────────
     // A associação nasce exclusivamente no webhook (Admin SDK) a partir do
     // código acima — o cliente NUNCA cria/edita o vínculo (nem o próprio):

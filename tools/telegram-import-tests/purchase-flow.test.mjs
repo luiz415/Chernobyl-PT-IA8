@@ -81,6 +81,10 @@ console.log("\n— Reconhecedores de texto —");
   check("valor: '15000'→15000, '15.000'→15000, '15 000'→15000",
     core.parsePaidValueText("15000") === 15000 && core.parsePaidValueText("15.000") === 15000 && core.parsePaidValueText("15 000") === 15000);
   check("valor: '0' aceito (mesma regra do app: inteiro ≥ 0)", core.parsePaidValueText("0") === 0);
+  check("valor: SEM teto — '250000', '2.500.000' e '1500000000' aceitos",
+    core.parsePaidValueText("250000") === 250000 && core.parsePaidValueText("2.500.000") === 2500000 && core.parsePaidValueText("1500000000") === 1500000000);
+  check("valor: limite = inteiro seguro do JS (9.007.199.254.740.991)",
+    core.parsePaidValueText("9007199254740991") === 9007199254740991 && core.parsePaidValueText("9007199254740992") === null);
   check("valor: 'abc', '15k', '-5', vazio rejeitados",
     core.parsePaidValueText("abc") === null && core.parsePaidValueText("15k") === null && core.parsePaidValueText("-5") === null && core.parsePaidValueText("") === null);
   const accounts = ["Conta Principal", "Conta PT", "Alt"];
@@ -142,6 +146,16 @@ const accounts = ["Conta Principal", "Conta PT"];
 
   step = core.advancePendingImport(pending, "sim");
   check("'sim' confirma com conta e valor finais", step.action === "confirmed" && step.account === "Conta Principal" && step.valueRc === 15000);
+
+  // Valor MILIONÁRIO atravessa a conversa inteira sem truncar.
+  let big = core.beginPendingImport({ payload, markerDocId: "tgmsg_1_2", accounts, nowMs: NOW });
+  big = core.advancePendingImport(big, "1").pending;
+  const bigStep = core.advancePendingImport(big, "2.500.000");
+  check("valor 2.500.000 avança e aparece íntegro no resumo",
+    bigStep.action === "advance" && bigStep.pending.valueRc === 2500000 && bigStep.reply.includes("2.500.000"));
+  const bigConfirm = core.advancePendingImport(bigStep.pending, "sim");
+  const bigEntry = core.buildImportEntry({ pending: bigStep.pending, account: bigConfirm.account, valueRc: bigConfirm.valueRc, nowMs: NOW });
+  check("entrada final preserva o valor milionário", bigConfirm.action === "confirmed" && bigEntry.valorPago === 2500000);
 
   // Entrada final da fila.
   const entry = core.buildImportEntry({ pending, account: step.account, valueRc: step.valueRc, nowMs: NOW });

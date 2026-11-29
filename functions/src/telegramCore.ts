@@ -852,6 +852,9 @@ export function isConfirmText(text: string): boolean {
  * Valor pago em RC — MESMAS regras do formulário "+" do app
  * (getBazaarInlinePurchaseValidationError): somente dígitos, inteiro seguro
  * ≥ 0. Tolera separadores de milhar na digitação ("15.000" → 15000).
+ * SEM TETO ARTIFICIAL: qualquer valor até o limite de inteiro seguro do JS
+ * (9.007.199.254.740.991) é aceito — compras milionárias/bilionárias em RC
+ * passam normalmente, idêntico ao que o app aceita no formulário "+".
  */
 export function parsePaidValueText(text: string): number | null {
   const digits = String(text || "").trim().replace(/[.,\s]/g, "");
@@ -1050,12 +1053,12 @@ export function purchaseValueMessage(account: string): string {
   return [
     `Conta: <b>${escapeTelegramHtml(account)}</b> ✅`,
     "",
-    "Qual foi o <b>valor pago em RC</b>? Responda somente com números (ex.: 15000).",
+    "Qual foi o <b>valor pago em RC</b>? Responda somente com números — sem limite de tamanho (ex.: 15000, 250000 ou 2500000; pontos de milhar são aceitos: 2.500.000).",
   ].join("\n");
 }
 
 export function purchaseValueRetryMessage(): string {
-  return "⚠️ Valor inválido. O valor pago deve conter somente números (em RC, ex.: 15000). Ou envie <b>Cancelar</b>.";
+  return "⚠️ Valor inválido. O valor pago deve conter somente números, sem limite de tamanho (em RC, ex.: 15000 ou 2.500.000). Ou envie <b>Cancelar</b>.";
 }
 
 export function purchaseSummaryMessage(pending: PendingTelegramImport): string {

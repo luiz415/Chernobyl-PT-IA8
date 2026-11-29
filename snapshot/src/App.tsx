@@ -69,6 +69,7 @@ import { syncBazaarEndingAlerts, stopBazaarEndingAlerts, syncBazaarItemsEndingAl
 import { readOfficialBazaarCache, readBazaarInterestsCache } from "./services/bazaarOfficialService";
 import { normalizeServerName } from "./constants/servers";
 import { syncNotificationPrefsToCloud } from "./services/notificationPrefsSyncService";
+import { prepareTelegramImports, removeTelegramImportEntries } from "./services/telegramImportsService";
 import { buildAcceptedFriendSet, filterVisibleEntitiesWithException } from "./utils/friendshipAccess";
 import { useModalViewportBounds } from "./hooks/useModalViewportBounds";
 import { hydrateQuestMinLevels, setQuestMinLevelsCloudSaver } from "./hooks/useQuestMinLevels";
@@ -203,6 +204,13 @@ interface BazaarCharacterPurchase {
 interface BazaarCharacterPurchaseResult {
   ok: boolean;
   error?: string;
+  /**
+   * Personagem criado quando `ok` (134ª): a materialização das compras do
+   * Telegram precisa acumular os recém-criados para persistir TUDO de uma
+   * vez (persistUserCharactersNow) ANTES de dar baixa na fila. Os chamadores
+   * antigos (formulários do Painel Bazaar) continuam ignorando o campo.
+   */
+  character?: Character;
 }
 
 const AUTO_BAZAAR_ENABLED_KEY = "rubinot_bazaar_auto_enabled";
@@ -3272,6 +3280,111 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [data.characters, cloudHydrated, currentUser, userProfile, displayUserName, isSimulation]);
 
+  // ============================================================================
+  // 134ª — COMPRAS CONFIRMADAS NO TELEGRAM → LISTA PESSOAL
+  // ============================================================================
+  // O bot registra em `telegramImports/{uid}` cada compra confirmada na
+  // conversa "Responder → Comprado"; AQUI (e somente aqui) ela vira
+  // personagem — pelo MESMO addCharacterFromBazaar do botão "+" do Painel
+  // Bazaar, com o mesmo dedupe/validações. O backend nunca escreve em
+  // userCharacters: a lista pessoal continua com dono único (este cliente).
+  //
+  // ORDEM À PROVA DE FALHA (sincronização sem erros — exigência da proposta):
+  //   1. prepara a fila (1 get; itens via cache local / ≤1 get bazaar);
+  //   2. cria os personagens (setData) e PERSISTE JÁ via
+  //      persistUserCharactersNow (sem esperar o debounce de 5s);
+  //   3. SÓ com a persistência confirmada dá baixa nas entradas
+  //      (arrayRemove dos objetos brutos — nova compra concorrente nunca é
+  //      perdida). Persistência falhou? Fila intacta; o personagem fica no
+  //      estado local (debounce re-tenta) e a retentativa futura da fila é
+  //      bloqueada pelo dedupe por nome — nunca duplica, nunca some.
+  // Gatilhos: login (cloudHydrated) + volta de foco (throttle 60s) — sem
+  // listener permanente no Firestore.
+  const telegramImportsLastRunRef = useRef(0);
+  const telegramImportsBusyRef = useRef(false);
+  const charactersForTelegramImportRef = useRef<Character[]>([]);
+  useEffect(() => { charactersForTelegramImportRef.current = data.characters; }, [data.characters]);
+
+  useEffect(() => {
+    if (!cloudHydrated || !currentUser?.uid || !userProfile || userProfile.status !== "aprovado" || isSimulation || !db) return;
+    const uid = currentUser.uid;
+    let cancelled = false;
+
+    const materialize = async () => {
+      if (telegramImportsBusyRef.current) return;
+      const nowMs = Date.now();
+      if (nowMs - telegramImportsLastRunRef.current < 60 * 1000) return;
+      telegramImportsLastRunRef.current = nowMs;
+      telegramImportsBusyRef.current = true;
+      try {
+        const entries = await prepareTelegramImports(uid);
+        if (cancelled || entries.length === 0) return;
+        let nextCharacters = charactersForTelegramImportRef.current;
+        const createdNames: string[] = [];
+        const skippedNames: string[] = [];
+        const processedRaws: unknown[] = [];
+        for (const entry of entries) {
+          if (!entry.purchase) {
+            // Corrompida nunca vira importável: sai da fila e o usuário sabe.
+            skippedNames.push(entry.name);
+            processedRaws.push(entry.raw);
+            continue;
+          }
+          const result = addCharacterFromBazaar(entry.purchase, nextCharacters);
+          if (result.ok && result.character) {
+            nextCharacters = [...nextCharacters, result.character];
+            createdNames.push(result.character.personagem);
+            processedRaws.push(entry.raw);
+          } else {
+            // Erros do addCharacterFromBazaar são DEFINITIVOS (dados
+            // inválidos ou personagem já na lista): re-tentar nunca mudaria
+            // o resultado — a entrada sai da fila com aviso.
+            skippedNames.push(`${entry.name} (${result.error || "não importado"})`);
+            processedRaws.push(entry.raw);
+          }
+        }
+        // Baixa na fila SÓ após persistência confirmada do que foi criado.
+        const persisted = createdNames.length === 0 ? true : await persistUserCharactersNow(nextCharacters);
+        if (!persisted || processedRaws.length === 0) return;
+        await removeTelegramImportEntries(uid, processedRaws);
+        if (createdNames.length > 0) {
+          addNotification({
+            id: `telegram_import_${nowMs}`,
+            type: "custom_message",
+            title: "🛒 Compra do Telegram importada",
+            body: `Adicionado à sua lista: ${createdNames.join(", ")}. Confira conta, valor pago e quests em Meus Personagens.`,
+            userId: uid,
+          } as any);
+        }
+        if (skippedNames.length > 0) {
+          addNotification({
+            id: `telegram_import_skip_${nowMs}`,
+            type: "custom_message",
+            title: "⚠️ Importação do Telegram ignorada",
+            body: `Não importado: ${skippedNames.join("; ")}.`,
+            userId: uid,
+          } as any);
+        }
+      } catch (err) {
+        console.error("Erro ao materializar compras do Telegram:", err);
+      } finally {
+        telegramImportsBusyRef.current = false;
+      }
+    };
+
+    materialize();
+    const onFocus = () => { materialize(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+    };
+    // addCharacterFromBazaar/persistUserCharactersNow são declarações do
+    // componente (closures re-criadas por render); o efeito usa as da
+    // montagem + refs para o estado vivo — mesmo padrão dos demais efeitos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudHydrated, currentUser?.uid, userProfile?.status, isSimulation]);
+
   // Reset trackers on user change
   useEffect(() => {
     lastSavedSharedCharsRef.current = "";
@@ -4547,8 +4660,13 @@ export default function App() {
    * autosave local, a sincronização de `userCharacters`, o compartilhamento e
    * todas as estatísticas que dependem de `data.characters`.
    */
-  function addCharacterFromBazaar(purchase: BazaarCharacterPurchase): BazaarCharacterPurchaseResult {
+  function addCharacterFromBazaar(purchase: BazaarCharacterPurchase, baseCharacters?: Character[]): BazaarCharacterPurchaseResult {
     if (!currentUser?.uid) return { ok: false, error: "Entre na sua conta para adicionar um personagem." };
+    // 134ª: a materialização do Telegram processa VÁRIAS compras no mesmo
+    // tick — o dedupe por nome compara contra a lista ACUMULADA que ela
+    // passa (data.characters ainda não re-renderizou). Fluxos antigos não
+    // passam nada e seguem comparando contra o estado atual.
+    const dedupeBase = baseCharacters ?? data.characters;
 
     const account = String(purchase.account || "").trim();
     const personagem = String(purchase.name || "").trim();
@@ -4577,7 +4695,7 @@ export default function App() {
     const itemsValueRc = Number.isFinite(itemsValueRcRaw) && itemsValueRcRaw > 0 ? Math.floor(itemsValueRcRaw) : 0;
 
     const comparableName = normalizeBazaarCharacterNameForCompare(personagem);
-    if (data.characters.some(character => normalizeBazaarCharacterNameForCompare(character.personagem) === comparableName)) {
+    if (dedupeBase.some(character => normalizeBazaarCharacterNameForCompare(character.personagem) === comparableName)) {
       return { ok: false, error: "Este personagem já está na sua lista." };
     }
 
@@ -4635,7 +4753,7 @@ export default function App() {
       return { ...current, characters: [...current.characters, character] };
     });
 
-    return { ok: true };
+    return { ok: true, character };
   }
 
   /**

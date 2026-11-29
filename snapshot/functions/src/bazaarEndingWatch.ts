@@ -13,6 +13,8 @@ import {
   hasRelevantLootCore,
   normalizeEndingMs,
   planBazaarEndingWork,
+  purchaseMsgMarkerId,
+  PURCHASE_MSG_TTL_MS,
   resolveItemsValueRc,
   telegramMarkerBlocksSend,
   telegramMarkerId,
@@ -332,6 +334,37 @@ async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string
     if (result.ok) {
       sent += 1;
       await finalizeTelegramMarker(plan.markerId, { status: "sent", sentAtMs: Date.now() });
+      // 134ª — marcador NOTIFICAÇÃO→PERSONAGEM para o "Responder → Comprado":
+      // um doc pequeno keyed por chat+mensagem com o payload CONGELADO do que
+      // a mensagem exibiu. O webhook o recupera com UM get direto quando o
+      // usuário responder "Comprado" — funciona mesmo depois de o leilão
+      // encerrar/sair da lista (o payload sobrevive à rotação; expira pelo
+      // próprio TTL, limpo pela bazaarListCleanup). Falha aqui NUNCA derruba
+      // o envio já feito — sem o marcador, resta o fallback pela URL do botão.
+      if (result.messageId && result.messageId > 0) {
+        const sentAtMs = Date.now();
+        await firestore
+          .collection(NOTIFY_STATE_COLLECTION)
+          .doc(purchaseMsgMarkerId(plan.chatId, result.messageId))
+          .set({
+            kind: "telegram_purchase_msg",
+            chatId: plan.chatId,
+            userId: plan.userId,
+            origin: plan.origin,
+            auctionId: plan.auctionId,
+            name: plan.name,
+            level: plan.level,
+            vocation: plan.vocation,
+            server: plan.server,
+            soulwarCompleted: plan.questStates.soulwar === true ? true : plan.questStates.soulwar === false ? false : null,
+            sanguineCompleted: plan.questStates.sanguine === true ? true : plan.questStates.sanguine === false ? false : null,
+            cryptCompleted: plan.questStates.crypt === true ? true : plan.questStates.crypt === false ? false : null,
+            itemsValueRc: typeof plan.itemsValueRc === "number" && Number.isFinite(plan.itemsValueRc) ? plan.itemsValueRc : null,
+            createdAtMs: sentAtMs,
+            expiresAtMs: sentAtMs + PURCHASE_MSG_TTL_MS,
+          })
+          .catch(error => logger.warn("Bazaar watch: falha ao gravar marcador de compra", { error: String(error) }));
+      }
       continue;
     }
     if (result.failure === "blocked") {

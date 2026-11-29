@@ -137,5 +137,23 @@ export const bazaarListCleanup = onDocumentWritten(
     } catch (error) {
       logger.warn("Bazaar: falha ao aparar valores do modal Ver", { error: String(error) });
     }
+
+    // 4. Marcadores de compra via Telegram (`notifyState/tgmsg_*`, 134ª):
+    //    eles NÃO morrem na rotação (o "Responder → Comprado" precisa
+    //    funcionar com o leilão já fora da lista) — expiram SÓ pelo próprio
+    //    TTL (campo `expiresAtMs`, 30 dias). Os passos 1/2 não os tocam (o
+    //    prefixo `tgmsg_` está fora dos ranges `bazaar_ending_*`); aqui a
+    //    query por `expiresAtMs` (índice single-field automático; nenhum
+    //    outro doc da coleção tem o campo) remove apenas os vencidos.
+    try {
+      const expiredSnap = await firestore
+        .collection(NOTIFY_STATE_COLLECTION)
+        .where("expiresAtMs", "<=", Date.now())
+        .limit(MAX_DOCS_PER_TARGET)
+        .get();
+      await deleteInBatches(expiredSnap.docs.map(doc => doc.ref), "marcadores de compra expirados (tgmsg)");
+    } catch (error) {
+      logger.warn("Bazaar: falha ao limpar marcadores de compra expirados", { error: String(error) });
+    }
   },
 );
