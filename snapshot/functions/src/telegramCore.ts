@@ -111,8 +111,74 @@ export function escapeTelegramHtml(value: unknown): string {
     .replace(/>/g, "&gt;");
 }
 
+/**
+ * Botão inline do Bot API — URL (abre link) OU callback (clique entregue ao
+ * webhook como `callback_query`). Exatamente um dos dois por botão.
+ */
+export interface TelegramInlineButton {
+  text: string;
+  url?: string;
+  callback_data?: string;
+}
+
 export interface TelegramInlineKeyboard {
-  inline_keyboard: { text: string; url: string }[][];
+  inline_keyboard: TelegramInlineButton[][];
+}
+
+// ── PROTOCOLO DE CALLBACK (botões clicáveis — 136ª) ─────────────────────────
+//
+// SEGURANÇA POR DESENHO: o `callback_data` (limite de 64 bytes do Bot API)
+// carrega APENAS a ação, opaca e sem dado algum — "quem" (uid), "qual
+// personagem" e "qual leilão" são SEMPRE resolvidos no servidor:
+//   • uid      ← `telegramLinks` pelo chat_id da mensagem clicada;
+//   • leilão   ← marcador `tgmsg_{chatId}_{messageId}` gravado NO ENVIO da
+//                notificação (payload congelado, servidor-only);
+//   • conversa ← `pendingImport` do vínculo, amarrada ao message_id do
+//                ÚLTIMO prompt (botões antigos são recusados).
+// Forjar callback_data não dá acesso a nada: um dado fora do protocolo é
+// ignorado, e um dado válido só opera na conversa do PRÓPRIO chat clicado —
+// o mesmo poder que o usuário já tem digitando texto. Mensagem encaminhada
+// perde o teclado inline (comportamento do Telegram) e, ainda que um clique
+// chegasse, o chat de origem não teria vínculo/marcador correspondente.
+//
+// Ações do fluxo de compra (prefixo versionado p/ evolução segura):
+export const PURCHASE_CB_PREFIX = "pt1:";
+/** Notificação → inicia a importação ("🛒 Comprado"). */
+export const PURCHASE_CB_BUY = `${PURCHASE_CB_PREFIX}buy`;
+/** Prompt de contas → escolhe a conta pelo ÍNDICE na lista congelada. */
+export const PURCHASE_CB_ACCOUNT_PREFIX = `${PURCHASE_CB_PREFIX}acc:`;
+/** Resumo → confirma a importação. */
+export const PURCHASE_CB_CONFIRM = `${PURCHASE_CB_PREFIX}yes`;
+/** Qualquer etapa → cancela a conversa. */
+export const PURCHASE_CB_CANCEL = `${PURCHASE_CB_PREFIX}no`;
+
+export type PurchaseCallbackAction =
+  | { kind: "buy" }
+  | { kind: "account"; index: number }
+  | { kind: "confirm" }
+  | { kind: "cancel" };
+
+/**
+ * Interpreta o callback_data recebido. QUALQUER coisa fora do protocolo →
+ * null (clique ignorado com resposta neutra — dado forjado/corrompido nunca
+ * executa ação). O índice de conta aceita só inteiro 0..49 (teto da lista
+ * congelada em `beginPendingImport`).
+ */
+export function parsePurchaseCallbackData(data: unknown): PurchaseCallbackAction | null {
+  // ESTRITO de propósito: sem trim, sem tolerância — os botões reais enviam
+  // exatamente estas strings; qualquer desvio é forja/corrupção e é ignorado.
+  const raw = typeof data === "string" ? data : "";
+  if (!raw || raw.length > 64) return null;
+  if (raw === PURCHASE_CB_BUY) return { kind: "buy" };
+  if (raw === PURCHASE_CB_CONFIRM) return { kind: "confirm" };
+  if (raw === PURCHASE_CB_CANCEL) return { kind: "cancel" };
+  if (raw.startsWith(PURCHASE_CB_ACCOUNT_PREFIX)) {
+    const suffix = raw.slice(PURCHASE_CB_ACCOUNT_PREFIX.length);
+    if (!/^\d{1,2}$/.test(suffix)) return null;
+    const index = Number(suffix);
+    return index >= 0 && index < 50 ? { kind: "account", index } : null;
+  }
+  return null;
 }
 
 // ── Quests SW/SG/GB e Valor dos Itens na mensagem (131ª) ────────────────────
@@ -297,13 +363,18 @@ export function buildTelegramEndingMessage(input: TelegramEndingMessageInput): {
     `⏰ <b>Encerra em ${minutesLabel}!</b>`,
     `🕒 Horário de encerramento: ${escapeTelegramHtml(input.endTimeLabel)}`,
   ];
-  const rows: { text: string; url: string }[][] = [];
+  const rows: TelegramInlineButton[][] = [];
   if (isHttpsUrl(input.auctionUrl)) {
     rows.push([{ text: "⚔️ ABRIR PERSONAGEM NO BAZAAR", url: String(input.auctionUrl).trim() }]);
   }
   if (isHttpsUrl(input.appUrl)) {
     rows.push([{ text: "📊 Abrir Chernobyl PT", url: String(input.appUrl).trim() }]);
   }
+  // 136ª — "🛒 Comprado" clicável: inicia a importação com UM toque (o
+  // "Responder → Comprado" por texto segue aceito). O botão não carrega
+  // dado algum: o webhook identifica o leilão pelo marcador tgmsg gravado
+  // no envio desta mensagem (e, sem marcador, pela URL do botão acima).
+  rows.push([{ text: "🛒 Comprado", callback_data: PURCHASE_CB_BUY }]);
   return { text: lines.join("\n"), replyMarkup: { inline_keyboard: rows } };
 }
 
@@ -578,7 +649,7 @@ export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEn
 // ── Webhook: parsing do update e validação do código de vinculação ─────────
 
 export interface ParsedTelegramCommand {
-  kind: "start" | "stop" | "other" | "none";
+  kind: "start" | "stop" | "other" | "callback" | "none";
   chatId: string;
   startPayload: string;
   username: string;
@@ -599,6 +670,22 @@ export interface ParsedTelegramCommand {
    * com o id).
    */
   replyUrls: string[];
+  // ── Campos exclusivos de kind === "callback" (clique em botão — 136ª) ────
+  /** id do callback_query — OBRIGATÓRIO responder (answerCallbackQuery). */
+  callbackId: string;
+  /** callback_data cru do botão clicado (interpretado pelo protocolo). */
+  callbackData: string;
+  /**
+   * message_id da mensagem QUE CONTÉM o botão clicado — identifica a
+   * notificação (marcador tgmsg) no "Comprado" e amarra os prompts da
+   * conversa (botões de mensagens antigas são recusados).
+   */
+  callbackMessageId: number;
+  /**
+   * URLs do teclado da mensagem clicada — MESMO fallback de id de leilão do
+   * fluxo por resposta (notificações sem marcador).
+   */
+  callbackUrls: string[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -612,40 +699,80 @@ function asRecord(value: unknown): Record<string, unknown> {
  * em chat PRIVADO interessam (o bot é 1:1 por usuário); o resto vira "none"
  * e o webhook responde 200 sem efeito.
  */
+/** Coleta as URLs dos botões de um reply_markup (campo documentado). */
+function collectKeyboardUrls(markup: unknown): string[] {
+  const urls: string[] = [];
+  const keyboard = asRecord(markup).inline_keyboard;
+  if (Array.isArray(keyboard)) {
+    keyboard.forEach(row => {
+      if (!Array.isArray(row)) return;
+      row.forEach(button => {
+        const url = String(asRecord(button).url || "").trim();
+        if (url) urls.push(url);
+      });
+    });
+  }
+  return urls;
+}
+
 export function parseTelegramUpdate(update: unknown): ParsedTelegramCommand {
   const root = asRecord(update);
+  const none: ParsedTelegramCommand = { kind: "none", chatId: "", startPayload: "", username: "", firstName: "", text: "", replyToMessageId: 0, replyUrls: [], callbackId: "", callbackData: "", callbackMessageId: 0, callbackUrls: [] };
+
+  // ── CLIQUE EM BOTÃO (callback_query — 136ª) ───────────────────────────────
+  // Validações estruturais ANTES de qualquer uso:
+  //   • só chat PRIVADO (mesma regra das mensagens);
+  //   • o AUTOR do clique (from.id) deve ser o DONO do chat privado
+  //     (chat.id) — num privado com o bot são sempre iguais; a checagem
+  //     barra por construção qualquer caminho exótico de clique vindo de
+  //     outra pessoa (requisito: botão de um usuário nunca opera por outro).
+  // `callback_query.message` pode vir truncado em mensagens antigas (>48h,
+  // "InaccessibleMessage") — chat.id e message_id continuam presentes, que
+  // é o que o fluxo usa; o teclado ausente só desliga o fallback por URL.
+  const callbackQuery = asRecord(root.callback_query);
+  if (callbackQuery.id !== undefined && callbackQuery.id !== null) {
+    const cbMessage = asRecord(callbackQuery.message);
+    const cbChat = asRecord(cbMessage.chat);
+    const cbFrom = asRecord(callbackQuery.from);
+    const cbChatId = cbChat.id !== undefined && cbChat.id !== null ? String(cbChat.id) : "";
+    const cbFromId = cbFrom.id !== undefined && cbFrom.id !== null ? String(cbFrom.id) : "";
+    const cbMessageId = Number(cbMessage.message_id || 0);
+    if (!cbChatId || !cbFromId) return none;
+    if (String(cbChat.type || "") !== "private") return none;
+    if (cbChatId !== cbFromId) return none;
+    return {
+      ...none,
+      kind: "callback",
+      chatId: cbChatId,
+      username: String(cbFrom.username || ""),
+      firstName: String(cbFrom.first_name || ""),
+      callbackId: String(callbackQuery.id),
+      callbackData: String(callbackQuery.data || ""),
+      callbackMessageId: Number.isFinite(cbMessageId) && cbMessageId > 0 ? Math.floor(cbMessageId) : 0,
+      callbackUrls: collectKeyboardUrls(cbMessage.reply_markup),
+    };
+  }
+
   // `message` cobre /start e /stop; `edited_message` é ignorado de propósito
   // (editar um comando antigo não deve re-executá-lo).
   const message = asRecord(root.message);
   const chat = asRecord(message.chat);
   const from = asRecord(message.from);
   const chatId = chat.id !== undefined && chat.id !== null ? String(chat.id) : "";
-  const none: ParsedTelegramCommand = { kind: "none", chatId: "", startPayload: "", username: "", firstName: "", text: "", replyToMessageId: 0, replyUrls: [] };
   if (!chatId) return none;
   if (String(chat.type || "") !== "private") return none;
   const text = String(message.text || "").trim();
   // Mensagem RESPONDIDA (reply_to_message): id + URLs dos botões inline.
   const replied = asRecord(message.reply_to_message);
   const repliedId = Number(replied.message_id || 0);
-  const replyUrls: string[] = [];
-  const keyboard = asRecord(replied.reply_markup).inline_keyboard;
-  if (Array.isArray(keyboard)) {
-    keyboard.forEach(row => {
-      if (!Array.isArray(row)) return;
-      row.forEach(button => {
-        const url = String(asRecord(button).url || "").trim();
-        if (url) replyUrls.push(url);
-      });
-    });
-  }
   const base: Omit<ParsedTelegramCommand, "kind"> = {
+    ...none,
     chatId,
-    startPayload: "",
     username: String(from.username || ""),
     firstName: String(from.first_name || ""),
     text,
     replyToMessageId: Number.isFinite(repliedId) && repliedId > 0 ? Math.floor(repliedId) : 0,
-    replyUrls,
+    replyUrls: collectKeyboardUrls(replied.reply_markup),
   };
   if (!text) return { ...base, kind: "other" };
   // Comandos aceitam o sufixo @NomeDoBot (padrão do Telegram).
@@ -899,6 +1026,14 @@ export interface PendingTelegramImport {
   valueRc: number;
   createdAtMs: number;
   expiresAtMs: number;
+  /**
+   * message_id do ÚLTIMO prompt com botões enviado nesta conversa (136ª).
+   * Cliques em botões de mensagens com id DIFERENTE são recusados como
+   * "botões antigos" — protege contra prompts obsoletos de conversas
+   * anteriores. 0 = sem amarração (prompt enviado sem captura de id ou
+   * estado gravado por versão anterior) → só a validação de etapa se aplica.
+   */
+  promptMessageId: number;
 }
 
 /** Lê/valida o estado persistido; expirado ou corrompido = inexistente. */
@@ -921,6 +1056,8 @@ export function readPendingImport(raw: unknown, nowMs: number): { pending: Pendi
       valueRc: Math.max(0, Math.floor(Number(data.valueRc) || 0)),
       createdAtMs: Number(data.createdAtMs || 0),
       expiresAtMs,
+      // Tolerante a estados gravados antes da 136ª (campo ausente → 0).
+      promptMessageId: Math.max(0, Math.floor(Number(data.promptMessageId) || 0)),
     },
     expired: false,
   };
@@ -941,6 +1078,7 @@ export function beginPendingImport(params: {
     valueRc: 0,
     createdAtMs: params.nowMs,
     expiresAtMs: params.nowMs + PENDING_IMPORT_TTL_MS,
+    promptMessageId: 0,
   };
 }
 
@@ -976,6 +1114,55 @@ export function advancePendingImport(pending: PendingTelegramImport, text: strin
     return { action: "confirmed", account: pending.account, valueRc: pending.valueRc, reply: purchaseDoneMessage(pending.payload.name) };
   }
   return { action: "retry", reply: purchaseConfirmRetryMessage() };
+}
+
+// ── Passo da conversa via CLIQUE EM BOTÃO (136ª — decisão pura) ─────────────
+
+/** Resultado de um clique: os mesmos desfechos do texto + "stale" (botão
+ *  antigo/fora de etapa — respondido só no toast, sem poluir o chat). */
+export type PurchaseCallbackStep =
+  | PendingImportStep
+  | { action: "stale"; notice: string };
+
+/**
+ * Aplica um clique de botão à conversa. NUNCA grava nada. Regras:
+ *   • a ação precisa corresponder à ETAPA atual (conta em "account",
+ *     confirmar em "confirm"); cancelar vale em qualquer etapa;
+ *   • quando o estado tem `promptMessageId`, o clique precisa vir DA
+ *     mensagem desse prompt — botões de prompts anteriores são "stale";
+ *   • índice de conta fora da lista congelada → "stale" (nunca inventa).
+ * Os desfechos reaproveitam EXATAMENTE os textos/transições do fluxo por
+ * texto — um único comportamento, duas formas de entrada.
+ */
+export function applyPurchaseCallback(
+  pending: PendingTelegramImport,
+  action: PurchaseCallbackAction,
+  clickedMessageId: number,
+): PurchaseCallbackStep {
+  const staleNotice = "Botões antigos — use a mensagem mais recente da conversa.";
+  if (action.kind === "buy") {
+    // "Comprado" não opera conversa aberta — o chamador trata como novo início.
+    return { action: "stale", notice: staleNotice };
+  }
+  if (action.kind === "cancel") {
+    // Cancelar é aceito de QUALQUER prompt da conversa (mesmo um antigo):
+    // desistir nunca deve ser burocrático, e cancelar é sempre seguro.
+    return { action: "cancelled", reply: purchaseCancelledMessage() };
+  }
+  const tied = pending.promptMessageId > 0;
+  if (tied && Math.floor(Number(clickedMessageId) || 0) !== pending.promptMessageId) {
+    return { action: "stale", notice: staleNotice };
+  }
+  if (action.kind === "account") {
+    if (pending.stage !== "account") return { action: "stale", notice: staleNotice };
+    const account = pending.accounts[action.index];
+    if (!account) return { action: "stale", notice: staleNotice };
+    const next: PendingTelegramImport = { ...pending, stage: "value", account };
+    return { action: "advance", pending: next, reply: purchaseValueMessage(account) };
+  }
+  // action.kind === "confirm"
+  if (pending.stage !== "confirm") return { action: "stale", notice: staleNotice };
+  return { action: "confirmed", account: pending.account, valueRc: pending.valueRc, reply: purchaseDoneMessage(pending.payload.name) };
 }
 
 // ── Pendência gravada em `telegramImports/{uid}` (consumida pelo app) ───────
@@ -1034,13 +1221,62 @@ function purchaseHeader(payload: TelegramPurchasePayload): string {
 export function purchaseAccountsMessage(payload: TelegramPurchasePayload, accounts: string[]): string {
   const lines = [purchaseHeader(payload), ""];
   if ((accounts || []).length > 0) {
-    lines.push("Em qual <b>conta</b> o personagem foi comprado? Responda com o número ou digite o nome:");
+    // Botões (136ª) + lista numerada: a resposta DIGITADA (número ou nome)
+    // continua funcionando — compatibilidade com quem prefere texto ou com
+    // clientes sem suporte a botões.
+    lines.push("Em qual <b>conta</b> o personagem foi comprado? Toque em um botão abaixo — ou responda com o número/nome (contas novas: digite o nome):");
     accounts.forEach((account, index) => lines.push(`${index + 1}) ${escapeTelegramHtml(account)}`));
   } else {
     lines.push("Em qual <b>conta</b> o personagem foi comprado? Digite o nome da conta (até 40 caracteres):");
   }
-  lines.push("", "Envie <b>Cancelar</b> a qualquer momento para desistir.");
+  lines.push("", "Envie <b>Cancelar</b> (ou toque em ❌) a qualquer momento para desistir.");
   return lines.join("\n");
+}
+
+// ── Teclados inline da conversa (136ª) ──────────────────────────────────────
+// Os botões NUNCA carregam dados — só ações do protocolo (ver topo do
+// arquivo). O texto das mensagens segue aceitando as MESMAS respostas
+// digitadas de antes (número/nome da conta, Sim, Cancelar) — compatibilidade
+// total com quem preferir digitar ou com clientes sem botões.
+
+/** Rótulo de botão: o Telegram trunca sozinho, mas cortamos defensivamente. */
+function buttonLabel(text: string, max = 48): string {
+  const clean = String(text || "").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+/** Prompt de contas: um botão por conta cadastrada + cancelar. */
+export function purchaseAccountsKeyboard(accounts: string[]): TelegramInlineKeyboard {
+  const rows: TelegramInlineButton[][] = (accounts || [])
+    .slice(0, 50)
+    .map((account, index) => [{
+      text: `💼 ${buttonLabel(account)}`,
+      callback_data: `${PURCHASE_CB_ACCOUNT_PREFIX}${index}`,
+    }]);
+  rows.push([{ text: "❌ Cancelar", callback_data: PURCHASE_CB_CANCEL }]);
+  return { inline_keyboard: rows };
+}
+
+/** Prompt do valor pago (entrada é texto por necessidade — valor livre). */
+export function purchaseValueKeyboard(): TelegramInlineKeyboard {
+  return { inline_keyboard: [[{ text: "❌ Cancelar", callback_data: PURCHASE_CB_CANCEL }]] };
+}
+
+/** Resumo: confirmar/cancelar com um toque. */
+export function purchaseConfirmKeyboard(): TelegramInlineKeyboard {
+  return {
+    inline_keyboard: [[
+      { text: "✅ Confirmar", callback_data: PURCHASE_CB_CONFIRM },
+      { text: "❌ Cancelar", callback_data: PURCHASE_CB_CANCEL },
+    ]],
+  };
+}
+
+/** Teclado do prompt adequado à ETAPA do estado (fonte única p/ o webhook). */
+export function purchaseStageKeyboard(stage: PendingTelegramImport["stage"], accounts: string[]): TelegramInlineKeyboard {
+  if (stage === "account") return purchaseAccountsKeyboard(accounts);
+  if (stage === "confirm") return purchaseConfirmKeyboard();
+  return purchaseValueKeyboard();
 }
 
 export function purchaseAccountRetryMessage(accounts: string[]): string {
@@ -1076,7 +1312,7 @@ export function purchaseSummaryMessage(pending: PendingTelegramImport): string {
   if (payload.itemsValueRc !== null) {
     lines.push(`<b>Valor dos Itens:</b> ${escapeTelegramHtml(formatRcLabel(payload.itemsValueRc))}`);
   }
-  lines.push("", "Responda <b>Sim</b> para confirmar ou <b>Cancelar</b> para desistir.");
+  lines.push("", "Toque em <b>✅ Confirmar</b> para concluir ou <b>❌ Cancelar</b> para desistir (responder <b>Sim</b>/<b>Cancelar</b> também funciona).");
   return lines.join("\n");
 }
 

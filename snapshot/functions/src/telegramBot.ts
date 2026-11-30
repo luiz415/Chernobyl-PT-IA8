@@ -4,6 +4,7 @@ import { logger } from "firebase-functions";
 import { onRequest } from "firebase-functions/v2/https";
 import {
   advancePendingImport,
+  applyPurchaseCallback,
   beginPendingImport,
   buildImportEntry,
   checkLinkCodeDoc,
@@ -12,6 +13,7 @@ import {
   isPurchaseTriggerText,
   linkInvalidMessage,
   linkSuccessMessage,
+  parsePurchaseCallbackData,
   parseTelegramUpdate,
   purchaseAccountsMessage,
   purchaseAlreadyImportedMessage,
@@ -24,15 +26,23 @@ import {
   purchasePayloadFromDoc,
   purchaseReplyRequiredMessage,
   purchaseSaveFailedMessage,
+  purchaseStageKeyboard,
   readPendingImport,
   startWithoutCodeMessage,
   stopDoneMessage,
   unknownCommandMessage,
   type ParsedTelegramCommand,
   type PendingTelegramImport,
+  type TelegramInlineKeyboard,
   type TelegramPurchasePayload,
 } from "./telegramCore.js";
-import { sendTelegramMessage, TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET } from "./telegramApi.js";
+import {
+  answerTelegramCallbackQuery,
+  editTelegramMessageReplyMarkup,
+  sendTelegramMessage,
+  TELEGRAM_BOT_TOKEN,
+  TELEGRAM_WEBHOOK_SECRET,
+} from "./telegramApi.js";
 
 if (getApps().length === 0) {
   initializeApp();
@@ -185,13 +195,46 @@ async function savePendingImport(uid: string, pending: PendingTelegramImport | n
 }
 
 /**
- * "Comprado" respondendo uma notificação: identifica o personagem (marcador
- * `tgmsg` gravado no envio; fallback = URL do botão × lista oficial), valida
- * duplicações e inicia a conversa. Devolve o texto de resposta.
+ * Envia um prompt da conversa (texto + teclado inline) e devolve o
+ * message_id — usado para amarrar os botões ao estado (`promptMessageId`).
+ * 0 = envio falhou ou id indisponível.
  */
-async function startPurchaseImport(command: ParsedTelegramCommand, uid: string, nowMs: number): Promise<string> {
+async function sendPurchasePrompt(botToken: string, chatId: string, text: string, keyboard?: TelegramInlineKeyboard): Promise<number> {
+  if (!botToken) return 0;
+  const result = await sendTelegramMessage({ botToken, chatId, text, replyMarkup: keyboard });
+  return result.ok && result.messageId ? result.messageId : 0;
+}
+
+/**
+ * Grava o estado da conversa e, quando o prompt correspondente já foi
+ * enviado, amarra os botões a ele. ORDEM (136ª): gravar o estado ANTES de
+ * enviar o prompt (o texto digitado em seguida precisa ser interpretado na
+ * etapa certa) e, com o message_id em mãos, um segundo merge pequeno
+ * registra o `promptMessageId`. Falha do segundo merge é tolerada: estado
+ * fica com amarração 0 (verificação de etapa continua valendo).
+ */
+async function savePendingWithPrompt(uid: string, pending: PendingTelegramImport, botToken: string, chatId: string, text: string, keyboard: TelegramInlineKeyboard): Promise<void> {
+  await savePendingImport(uid, { ...pending, promptMessageId: 0 });
+  const promptMessageId = await sendPurchasePrompt(botToken, chatId, text, keyboard);
+  if (promptMessageId > 0) {
+    await savePendingImport(uid, { ...pending, promptMessageId }).catch(() => undefined);
+  }
+}
+
+/**
+ * Resolve a notificação de origem de um "Comprado" (texto respondido OU
+ * botão clicado): payload congelado do marcador `tgmsg`; fallback = URL dos
+ * botões × lista oficial. Valida duplicações. NÃO grava nada.
+ */
+async function resolvePurchaseStart(params: {
+  chatId: string;
+  sourceMessageId: number;
+  sourceUrls: string[];
+  uid: string;
+  nowMs: number;
+}): Promise<{ text: string; pending: PendingTelegramImport | null }> {
   // 1. Payload CONGELADO da notificação (get direto por id determinístico).
-  const markerDocId = purchaseMsgMarkerId(command.chatId, command.replyToMessageId);
+  const markerDocId = purchaseMsgMarkerId(params.chatId, params.sourceMessageId);
   const markerSnap = await firestore.collection(NOTIFY_STATE_COLLECTION).doc(markerDocId).get();
   let payload: TelegramPurchasePayload | null = null;
   let markerFound = false;
@@ -201,13 +244,15 @@ async function startPurchaseImport(command: ParsedTelegramCommand, uid: string, 
     if (payload) {
       markerFound = true;
       // Anti-duplicação: a MESMA notificação só registra UMA compra.
-      if (Number((data || {}).importedAtMs || 0) > 0) return purchaseAlreadyImportedMessage(payload.name);
+      if (Number((data || {}).importedAtMs || 0) > 0) {
+        return { text: purchaseAlreadyImportedMessage(payload.name), pending: null };
+      }
     }
   }
   // 2. Fallback (notificações anteriores ao marcador): id do leilão pela URL
   //    do botão × lista oficial vigente. Leilão fora da lista = sem dados.
   if (!payload) {
-    const auctionId = extractAuctionIdFromUrls(command.replyUrls);
+    const auctionId = extractAuctionIdFromUrls(params.sourceUrls);
     if (auctionId) {
       const bazaarSnap = await firestore.collection("bazaar").doc("current").get();
       const characters = bazaarSnap.exists && Array.isArray((bazaarSnap.data() as { characters?: unknown }).characters)
@@ -219,71 +264,215 @@ async function startPurchaseImport(command: ParsedTelegramCommand, uid: string, 
       }
     }
   }
-  if (!payload) return purchaseNotFoundMessage();
+  if (!payload) return { text: purchaseNotFoundMessage(), pending: null };
 
   // 3. Lista pessoal: dedupe por nome + contas para a conversa (1 get).
-  const facts = await readPersonalListFacts(uid, payload.name);
-  if (facts.alreadyInList) return purchaseAlreadyInListMessage(payload.name);
+  const facts = await readPersonalListFacts(params.uid, payload.name);
+  if (facts.alreadyInList) return { text: purchaseAlreadyInListMessage(payload.name), pending: null };
 
-  // 4. Abre (ou substitui) a conversa deste chat e pergunta a conta.
+  // 4. Conversa nova (substitui qualquer anterior deste chat).
   const pending = beginPendingImport({
     payload,
     markerDocId: markerFound ? markerDocId : "",
     accounts: facts.accounts,
-    nowMs,
+    nowMs: params.nowMs,
   });
-  await savePendingImport(uid, pending);
-  return purchaseAccountsMessage(payload, facts.accounts);
+  return { text: purchaseAccountsMessage(payload, facts.accounts), pending };
 }
 
 /**
- * Mensagem comum com conversa ativa: avança a etapa (conta → valor →
- * confirmação). Na confirmação, grava a pendência em `telegramImports/{uid}`
- * (arrayUnion), carimba o marcador como importado e encerra a conversa —
- * tudo num ÚNICO batch (atômico).
+ * Inicia a conversa de compra: grava o estado, envia o prompt de contas COM
+ * BOTÕES e amarra os botões ao prompt. Usado pelos DOIS gatilhos —
+ * "Responder → Comprado" (texto) e botão "🛒 Comprado" (callback).
  */
-async function continuePurchaseImport(uid: string, pending: PendingTelegramImport, text: string, nowMs: number): Promise<string> {
+async function beginPurchaseConversation(uid: string, chatId: string, start: { text: string; pending: PendingTelegramImport | null }, botToken: string): Promise<void> {
+  if (!start.pending) {
+    await sendPurchasePrompt(botToken, chatId, start.text);
+    return;
+  }
+  await savePendingWithPrompt(uid, start.pending, botToken, chatId, start.text, purchaseStageKeyboard("account", start.pending.accounts));
+}
+
+/**
+ * Registro FINAL da compra confirmada — TRANSAÇÃO (136ª; antes era batch):
+ * relê o estado da conversa DENTRO da transação e só grava se ela ainda
+ * estiver na etapa de confirmação do MESMO leilão. Clique duplo/callback
+ * reentregue/Sim repetido: o primeiro commit apaga o pendingImport, o
+ * segundo encontra outra coisa e devolve "already" — NUNCA duas entradas na
+ * fila nem duas confirmações de sucesso. No mesmo commit: entrada na fila
+ * `telegramImports/{uid}` (arrayUnion), carimbo `importedAtMs` no marcador
+ * e remoção do estado da conversa.
+ */
+async function commitConfirmedImport(uid: string, expectedAuctionId: string, nowMs: number): Promise<"ok" | "already" | "failed"> {
+  const linkRef = firestore.collection(LINKS_COLLECTION).doc(uid);
+  try {
+    return await firestore.runTransaction(async tx => {
+      const linkSnap = await tx.get(linkRef);
+      const raw = linkSnap.exists ? (linkSnap.data() as { pendingImport?: unknown }).pendingImport : undefined;
+      const { pending } = readPendingImport(raw, nowMs);
+      if (!pending || pending.stage !== "confirm" || pending.payload.auctionId !== expectedAuctionId) {
+        return "already" as const;
+      }
+      const entry = buildImportEntry({ pending, account: pending.account, valueRc: pending.valueRc, nowMs });
+      tx.set(
+        firestore.collection(IMPORTS_COLLECTION).doc(uid),
+        { pending: FieldValue.arrayUnion(entry), updatedAtMs: nowMs },
+        { merge: true },
+      );
+      if (pending.markerDocId) {
+        tx.set(
+          firestore.collection(NOTIFY_STATE_COLLECTION).doc(pending.markerDocId),
+          { importedAtMs: nowMs },
+          { merge: true },
+        );
+      }
+      tx.set(linkRef, { pendingImport: FieldValue.delete() }, { merge: true });
+      return "ok" as const;
+    });
+  } catch (error) {
+    logger.error("Telegram: falha ao gravar compra confirmada na fila", { uid, error: String(error) });
+    return "failed";
+  }
+}
+
+/**
+ * Mensagem comum com conversa ativa (fluxo por TEXTO — preservado como
+ * alternativa): avança a etapa (conta → valor → confirmação). Prompts das
+ * etapas seguintes saem COM os botões correspondentes (136ª); respostas
+ * digitadas continuam aceitas em todas as etapas.
+ */
+async function continuePurchaseImport(uid: string, chatId: string, pending: PendingTelegramImport, text: string, nowMs: number, botToken: string): Promise<void> {
   const step = advancePendingImport(pending, text);
   if (step.action === "cancelled") {
     await savePendingImport(uid, null);
-    return step.reply;
+    await sendPurchasePrompt(botToken, chatId, step.reply);
+    return;
   }
-  if (step.action === "retry") return step.reply;
+  if (step.action === "retry") {
+    // Reorientação sem teclado novo: os botões do último prompt continuam
+    // valendo (promptMessageId inalterado) — nada a regravar.
+    await sendPurchasePrompt(botToken, chatId, step.reply);
+    return;
+  }
   if (step.action === "advance") {
-    await savePendingImport(uid, step.pending);
-    return step.reply;
+    await savePendingWithPrompt(uid, step.pending, botToken, chatId, step.reply, purchaseStageKeyboard(step.pending.stage, step.pending.accounts));
+    return;
   }
-  // confirmed — registro final. A confirmação de sucesso SÓ é enviada após
-  // o commit do batch (atômico: fila + dedupe do marcador + fim da
-  // conversa). Falha = conversa intacta (o pendingImport só sai no mesmo
-  // batch) + erro EXPLÍCITO ao usuário — nunca confirmar gravação que não
-  // aconteceu (auditoria).
-  const entry = buildImportEntry({ pending, account: step.account, valueRc: step.valueRc, nowMs });
-  const batch = firestore.batch();
-  batch.set(
-    firestore.collection(IMPORTS_COLLECTION).doc(uid),
-    { pending: FieldValue.arrayUnion(entry), updatedAtMs: nowMs },
-    { merge: true },
-  );
-  if (pending.markerDocId) {
-    batch.set(
-      firestore.collection(NOTIFY_STATE_COLLECTION).doc(pending.markerDocId),
-      { importedAtMs: nowMs },
-      { merge: true },
-    );
+  // confirmed — a confirmação de sucesso SÓ é enviada após o commit da
+  // transação. Falha = conversa intacta + erro EXPLÍCITO (nunca confirmar
+  // gravação que não aconteceu — auditoria).
+  const result = await commitConfirmedImport(uid, pending.payload.auctionId, nowMs);
+  if (result === "ok") {
+    await sendPurchasePrompt(botToken, chatId, step.reply);
+  } else if (result === "already") {
+    await sendPurchasePrompt(botToken, chatId, purchaseAlreadyImportedMessage(pending.payload.name));
+  } else {
+    await sendPurchasePrompt(botToken, chatId, purchaseSaveFailedMessage());
   }
-  batch.set(
-    firestore.collection(LINKS_COLLECTION).doc(uid),
-    { pendingImport: FieldValue.delete() },
-    { merge: true },
-  );
-  try {
-    await batch.commit();
-  } catch (error) {
-    logger.error("Telegram: falha ao gravar compra confirmada na fila", { uid, error: String(error) });
-    return purchaseSaveFailedMessage();
+}
+
+/**
+ * CLIQUE EM BOTÃO (callback_query — 136ª). Garantias:
+ *   • SEMPRE responde o callback (answerCallbackQuery) — botão nunca fica
+ *     girando, inclusive em erro/ação desconhecida;
+ *   • identidade: uid resolvido pelo vínculo do chat clicado (o parser já
+ *     garantiu chat privado e autor == dono do chat);
+ *   • dados do leilão/conversa 100% do servidor (marcador tgmsg + estado) —
+ *     callback_data forjado no máximo opera a PRÓPRIA conversa, como texto;
+ *   • botões antigos/etapa errada → toast "stale", sem efeito;
+ *   • confirmação duplicada → transação devolve "already" (uma importação).
+ */
+async function handlePurchaseCallback(command: ParsedTelegramCommand, nowMs: number, botToken: string): Promise<void> {
+  const answer = async (text?: string, showAlert?: boolean) => {
+    await answerTelegramCallbackQuery({ botToken, callbackQueryId: command.callbackId, text, showAlert });
+  };
+  const disarmClickedKeyboard = async () => {
+    if (command.callbackMessageId > 0) {
+      await editTelegramMessageReplyMarkup({ botToken, chatId: command.chatId, messageId: command.callbackMessageId });
+    }
+  };
+
+  const action = parsePurchaseCallbackData(command.callbackData);
+  if (!action) {
+    // Fora do protocolo (dado forjado/versão antiga): responde e ignora.
+    await answer("Ação não reconhecida.");
+    return;
   }
-  return step.reply;
+
+  const link = await findLinkByChatId(command.chatId);
+  if (!link) {
+    await answer();
+    await sendPurchasePrompt(botToken, command.chatId, purchaseLinkRequiredMessage());
+    return;
+  }
+
+  // ── "🛒 Comprado" na notificação: inicia (ou reinicia) a conversa ────────
+  if (action.kind === "buy") {
+    if (command.callbackMessageId <= 0) {
+      await answer("Não foi possível identificar esta notificação.", true);
+      return;
+    }
+    const start = await resolvePurchaseStart({
+      chatId: command.chatId,
+      sourceMessageId: command.callbackMessageId,
+      sourceUrls: command.callbackUrls,
+      uid: link.uid,
+      nowMs,
+    });
+    await answer(start.pending ? "🛒 Vamos registrar a compra!" : undefined);
+    await beginPurchaseConversation(link.uid, command.chatId, start, botToken);
+    return;
+  }
+
+  // ── Botões da conversa (conta / confirmar / cancelar) ────────────────────
+  const { pending, expired } = readPendingImport(link.pendingImportRaw, nowMs);
+  if (!pending) {
+    if (expired) {
+      await savePendingImport(link.uid, null);
+      await answer();
+      await sendPurchasePrompt(botToken, command.chatId, purchaseExpiredMessage());
+    } else {
+      await answer("Nenhuma importação em andamento. Toque em 🛒 Comprado numa notificação para começar.");
+    }
+    return;
+  }
+
+  const step = applyPurchaseCallback(pending, action, command.callbackMessageId);
+  if (step.action === "stale") {
+    await answer(step.notice);
+    return;
+  }
+  if (step.action === "retry") {
+    // applyPurchaseCallback não produz retry; guarda defensiva.
+    await answer(step.reply.replace(/<[^>]+>/g, "").slice(0, 200));
+    return;
+  }
+  if (step.action === "cancelled") {
+    await savePendingImport(link.uid, null);
+    await answer("Importação cancelada.");
+    await disarmClickedKeyboard();
+    await sendPurchasePrompt(botToken, command.chatId, step.reply);
+    return;
+  }
+  if (step.action === "advance") {
+    await answer(`Conta: ${step.pending.account} ✅`);
+    await disarmClickedKeyboard();
+    await savePendingWithPrompt(link.uid, step.pending, botToken, command.chatId, step.reply, purchaseStageKeyboard(step.pending.stage, step.pending.accounts));
+    return;
+  }
+  // step.action === "confirmed"
+  const result = await commitConfirmedImport(link.uid, pending.payload.auctionId, nowMs);
+  if (result === "ok") {
+    await answer("✅ Compra registrada!");
+    await disarmClickedKeyboard();
+    await sendPurchasePrompt(botToken, command.chatId, step.reply);
+  } else if (result === "already") {
+    await answer("Esta importação já foi registrada.");
+    await disarmClickedKeyboard();
+  } else {
+    await answer("⚠️ Falha ao gravar. Tente novamente.", true);
+    await sendPurchasePrompt(botToken, command.chatId, purchaseSaveFailedMessage());
+  }
 }
 
 /** Desfaz TODOS os vínculos deste chat (normalmente 0 ou 1). */
@@ -358,8 +547,13 @@ export const telegramWebhook = onRequest(
         const removed = await unlinkByChatId(command.chatId);
         if (removed > 0) logger.info("Telegram: vínculo desfeito via /stop", { removed });
         await reply(stopDoneMessage(removed));
+      } else if (command.kind === "callback") {
+        // ── CLIQUE EM BOTÃO (136ª): fluxo completo em handlePurchaseCallback,
+        // que SEMPRE responde o callback (botão nunca fica carregando).
+        await handlePurchaseCallback(command, nowMs, botToken);
       } else {
         // ── IMPORTAÇÃO DE COMPRA (134ª): "Responder → Comprado" + conversa ──
+        // Fluxo por TEXTO preservado como alternativa aos botões (136ª).
         // UMA query resolve uid E estado da conversa (mesmo doc do vínculo).
         const isTrigger = isPurchaseTriggerText(command.text);
         const link = await findLinkByChatId(command.chatId);
@@ -367,8 +561,14 @@ export const telegramWebhook = onRequest(
           if (!link) {
             await reply(purchaseLinkRequiredMessage());
           } else {
-            const text = await startPurchaseImport(command, link.uid, nowMs);
-            await reply(text);
+            const start = await resolvePurchaseStart({
+              chatId: command.chatId,
+              sourceMessageId: command.replyToMessageId,
+              sourceUrls: command.replyUrls,
+              uid: link.uid,
+              nowMs,
+            });
+            await beginPurchaseConversation(link.uid, command.chatId, start, botToken);
           }
         } else if (isTrigger) {
           // "Comprado" solto (sem Responder): orienta o uso correto.
@@ -376,8 +576,7 @@ export const telegramWebhook = onRequest(
         } else if (link) {
           const { pending, expired } = readPendingImport(link.pendingImportRaw, nowMs);
           if (pending) {
-            const text = await continuePurchaseImport(link.uid, pending, command.text, nowMs);
-            await reply(text);
+            await continuePurchaseImport(link.uid, command.chatId, pending, command.text, nowMs, botToken);
           } else if (expired) {
             await savePendingImport(link.uid, null);
             await reply(purchaseExpiredMessage());

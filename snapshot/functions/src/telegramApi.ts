@@ -115,3 +115,70 @@ export async function sendTelegramMessage(params: {
     return { ok: false, failure: "retryable", description: "network" };
   }
 }
+
+/** POST simples a um método do Bot API com timeout — nunca lança. */
+async function callTelegramMethod(botToken: string, method: string, body: Record<string, unknown>): Promise<boolean> {
+  const token = String(botToken || "").trim();
+  if (!token) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      return response.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    logger.warn(`Telegram: falha de rede no ${method}`, { error: String(error).slice(0, 200) });
+    return false;
+  }
+}
+
+/**
+ * Responde um callback_query (clique em botão inline) — OBRIGATÓRIO pelo Bot
+ * API: sem resposta o botão fica com o spinner de carregamento até expirar.
+ * `text` opcional vira toast; `showAlert` vira diálogo. Nunca lança: falha
+ * aqui não pode derrubar o processamento do clique (o spinner expira sozinho
+ * em ~30s no pior caso).
+ */
+export async function answerTelegramCallbackQuery(params: {
+  botToken: string;
+  callbackQueryId: string;
+  text?: string;
+  showAlert?: boolean;
+}): Promise<boolean> {
+  const callbackQueryId = String(params.callbackQueryId || "").trim();
+  if (!callbackQueryId) return false;
+  const body: Record<string, unknown> = { callback_query_id: callbackQueryId };
+  if (params.text) body.text = String(params.text).slice(0, 200);
+  if (params.showAlert) body.show_alert = true;
+  return callTelegramMethod(params.botToken, "answerCallbackQuery", body);
+}
+
+/**
+ * Remove/substitui o teclado inline de uma mensagem já enviada (136ª) —
+ * usado para DESARMAR botões que cumpriram seu papel (confirmação feita ou
+ * conversa cancelada), evitando cliques repetidos. Falha é inofensiva: os
+ * marcadores/estado do servidor continuam bloqueando qualquer duplicação.
+ */
+export async function editTelegramMessageReplyMarkup(params: {
+  botToken: string;
+  chatId: string;
+  messageId: number;
+  replyMarkup?: { inline_keyboard: unknown[][] };
+}): Promise<boolean> {
+  const chatId = String(params.chatId || "").trim();
+  const messageId = Math.floor(Number(params.messageId) || 0);
+  if (!chatId || messageId <= 0) return false;
+  return callTelegramMethod(params.botToken, "editMessageReplyMarkup", {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: params.replyMarkup || { inline_keyboard: [] },
+  });
+}
