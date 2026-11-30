@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
+import { classifyAuthError, isWithinReconnectWindow, reconnectDelayMs, AUTH_STORAGE_KEYS } from "../utils/authReconnect";
 // Background da tela de login: WebP otimizado (1,99 MB → ~113 KB, mesma
 // imagem) servido de public/ com NOME ESTÁVEL — o index.html consegue fazer
 // preload condicional (usuário deslogado) antes mesmo do JS executar (LCP).
@@ -50,6 +51,107 @@ export default function AuthModal() {
   // Login failure cooldown state
   const [cooldownTime, setCooldownTime] = useState(0);
 
+  // ── RECONEXÃO (auditoria do login automático) ──────────────────────────
+  // Estado da tentativa automática em andamento (banner discreto âmbar) e
+  // da janela esgotada (mensagem clara + tentativa manual). As decisões
+  // (classificação de erro, backoff, janela de 15 min) vivem no núcleo puro
+  // utils/authReconnect.ts — testado pelo harness.
+  const [reconnectAttempt, setReconnectAttempt] = useState(0); // 0 = inativo
+  const [reconnectExpired, setReconnectExpired] = useState(() => {
+    try { return sessionStorage.getItem(AUTH_STORAGE_KEYS.reconnectExpired) === "true"; } catch { return false; }
+  });
+  const retryRef = useRef<{ timer: number | null; startedAtMs: number; attempt: number }>({ timer: null, startedAtMs: 0, attempt: 0 });
+  const loginInFlightRef = useRef(false);
+
+  function stopReconnectRetries() {
+    if (retryRef.current.timer !== null) { window.clearTimeout(retryRef.current.timer); retryRef.current.timer = null; }
+    retryRef.current.startedAtMs = 0;
+    retryRef.current.attempt = 0;
+    setReconnectAttempt(0);
+  }
+
+  function markReconnectExpired() {
+    try { sessionStorage.setItem(AUTH_STORAGE_KEYS.reconnectExpired, "true"); } catch {}
+    setReconnectExpired(true);
+    stopReconnectRetries();
+  }
+
+  function clearReconnectExpired() {
+    try { sessionStorage.removeItem(AUTH_STORAGE_KEYS.reconnectExpired); } catch {}
+    setReconnectExpired(false);
+  }
+
+  /**
+   * UMA tentativa de login com as credenciais salvas + agendamento da
+   * próxima quando a falha for de REDE (backoff progressivo, janela ≥ 15
+   * min). Falha REAL de autenticação interrompe na hora com a mensagem
+   * certa — rede NUNCA aparece como "senha inválida".
+   */
+  async function attemptSavedLogin() {
+    if (loginInFlightRef.current) return; // nunca duas tentativas simultâneas
+    const savedEmail = localStorage.getItem(AUTH_STORAGE_KEYS.email) || "";
+    const savedPass = localStorage.getItem(AUTH_STORAGE_KEYS.pass) || "";
+    if (!savedEmail.trim() || !savedPass.trim()) { stopReconnectRetries(); return; }
+
+    loginInFlightRef.current = true;
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const result = await checkActiveSession(savedEmail, savedPass);
+      if (result === "occupied") {
+        stopReconnectRetries();
+        setSessionConflict(true);
+        return;
+      }
+      // Sucesso: sessão restabelecida — o App assume na sequência.
+      stopReconnectRetries();
+      clearReconnectExpired();
+    } catch (err: any) {
+      const classified = classifyAuthError(err, typeof navigator !== "undefined" && !navigator.onLine);
+      if (classified.kind === "network") {
+        // Primeira falha abre a janela de reconexão; as seguintes seguem o
+        // backoff até 15 minutos — a opção de login automático permanece
+        // marcada durante TODO o período.
+        const now = Date.now();
+        if (retryRef.current.startedAtMs === 0) retryRef.current.startedAtMs = now;
+        if (!isWithinReconnectWindow(retryRef.current.startedAtMs, now)) {
+          markReconnectExpired();
+          return;
+        }
+        retryRef.current.attempt += 1;
+        setReconnectAttempt(retryRef.current.attempt);
+        const delay = reconnectDelayMs(retryRef.current.attempt);
+        if (retryRef.current.timer !== null) window.clearTimeout(retryRef.current.timer);
+        retryRef.current.timer = window.setTimeout(() => { void attemptSavedLogin(); }, delay);
+      } else {
+        // Falha DEFINITIVA (credencial/conta/bloqueio): nada de re-tentar.
+        stopReconnectRetries();
+        setErrorMessage(classified.message);
+        if (classified.kind === "credential") setCooldownTime(10);
+      }
+    } finally {
+      loginInFlightRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  // Conexão voltou com retentativa agendada? Tenta IMEDIATAMENTE (sem
+  // esperar o backoff) — "assim que a conexão retornar, restabelecer a
+  // sessão automaticamente". Após a janela esgotada, a tentativa é manual.
+  useEffect(() => {
+    const handleOnline = () => {
+      if (retryRef.current.startedAtMs === 0) return;
+      if (retryRef.current.timer !== null) { window.clearTimeout(retryRef.current.timer); retryRef.current.timer = null; }
+      void attemptSavedLogin();
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      if (retryRef.current.timer !== null) window.clearTimeout(retryRef.current.timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // O modal usa limite de viewport e rolagem interna pela base global de
   // modais. Não escalamos o conteúdo: transformações reduzem legibilidade e
   // podem deixar campos/cantos inacessíveis em zoom alto.
@@ -63,43 +165,35 @@ export default function AuthModal() {
     return () => clearInterval(interval);
   }, [cooldownTime]);
 
-  // Auto-login: se "Salvar minhas informações" E "Login automático" estiverem marcados,
-  // abre a AuthModal normalmente, aguarda 1 segundo e clica automaticamente em "Entrar".
+  // Auto-login: se "Salvar minhas informações" E "Login automático" estiverem
+  // marcados, aguarda 1 segundo e dispara a tentativa com as credenciais
+  // salvas. AUDITORIA: a tentativa agora é RESILIENTE — falha de rede entra
+  // no ciclo de reconexão (backoff progressivo por até 15 minutos, religando
+  // na hora quando o evento 'online' chegar), e somente falha REAL de
+  // autenticação interrompe com a mensagem adequada. Com a janela anterior
+  // esgotada (tibia_reconnect_expired) a retomada é manual, como exigido.
   useEffect(() => {
     if (authLoading) return;
     if (isUserPending || isUserRefused) return;
     if (activeTab !== "login") return;
 
-    const autoLoginEnabled = localStorage.getItem("tibia_auto_login") === "true";
-    const rememberMeEnabled = localStorage.getItem("tibia_auth_remember") === "true";
+    const autoLoginEnabled = localStorage.getItem(AUTH_STORAGE_KEYS.autoLogin) === "true";
+    const rememberMeEnabled = localStorage.getItem(AUTH_STORAGE_KEYS.remember) === "true";
 
-    // Verifica se o auto-login já foi executado nesta sessão (evita loop ao deslogar)
-    const alreadyExecuted = sessionStorage.getItem("tibia_auto_login_executed") === "true";
+    // Trava de sessão: evita loop após logout manual/conta recusada/sessão
+    // tomada — o signOut marca a trava nesses casos e a REMOVE quando o
+    // religamento automático é legítimo (ex.: token expirado na reconexão).
+    const alreadyExecuted = sessionStorage.getItem(AUTH_STORAGE_KEYS.autoLoginExecuted) === "true";
 
-    if (!autoLoginEnabled || !rememberMeEnabled || alreadyExecuted) return;
+    if (!autoLoginEnabled || !rememberMeEnabled || alreadyExecuted || reconnectExpired) return;
 
-    const savedEmail = localStorage.getItem("tibia_auth_email") || "";
-    const savedPass = localStorage.getItem("tibia_auth_pass") || "";
+    const savedEmail = localStorage.getItem(AUTH_STORAGE_KEYS.email) || "";
+    const savedPass = localStorage.getItem(AUTH_STORAGE_KEYS.pass) || "";
     if (!savedEmail.trim() || !savedPass.trim()) return;
 
-    const timer = setTimeout(async () => {
-      sessionStorage.setItem("tibia_auto_login_executed", "true");
-      setLoading(true);
-      setErrorMessage(null);
-      try {
-        const result = await checkActiveSession(savedEmail, savedPass);
-        if (result === "occupied") {
-          setSessionConflict(true);
-          setLoading(false);
-          return;
-        }
-        // "free": login completado — credenciais já estão salvas
-      } catch (err: any) {
-        setErrorMessage(err?.message || "Falha no login automático. Faça login manualmente.");
-        setCooldownTime(10);
-      } finally {
-        setLoading(false);
-      }
+    const timer = setTimeout(() => {
+      sessionStorage.setItem(AUTH_STORAGE_KEYS.autoLoginExecuted, "true");
+      void attemptSavedLogin();
     }, 1000);
 
     return () => clearTimeout(timer);
@@ -124,6 +218,13 @@ export default function AuthModal() {
       return;
     }
 
+    // Tentativa MANUAL assume o controle: cancela o ciclo automático e
+    // zera o aviso de janela esgotada (o usuário pediu nova tentativa).
+    stopReconnectRetries();
+    clearReconnectExpired();
+    if (loginInFlightRef.current) return; // nunca duas tentativas simultâneas
+
+    loginInFlightRef.current = true;
     setLoading(true);
     setErrorMessage(null);
 
@@ -132,24 +233,26 @@ export default function AuthModal() {
       if (result === "occupied") {
         // Sessão ativa detectada — exibir tela de conflito
         setSessionConflict(true);
-        setLoading(false);
         return;
       }
       // "free": login completado com sucesso dentro do checkActiveSession
       // Salvar credenciais se rememberMe
       if (rememberMe) {
-        localStorage.setItem("tibia_auth_remember", "true");
-        localStorage.setItem("tibia_auth_email", loginEmail);
-        localStorage.setItem("tibia_auth_pass", loginPass);
-      }
-      if (localStorage.getItem("tibia_auto_login") === "true") {
-        localStorage.setItem("tibia_saved_email", btoa(loginEmail));
-        localStorage.setItem("tibia_saved_pass", btoa(loginPass));
+        localStorage.setItem(AUTH_STORAGE_KEYS.remember, "true");
+        localStorage.setItem(AUTH_STORAGE_KEYS.email, loginEmail);
+        localStorage.setItem(AUTH_STORAGE_KEYS.pass, loginPass);
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || "E-mail ou senha inválidos.");
-      setCooldownTime(10);
+      // AUDITORIA: rede ≠ credencial. Queda de conexão mostra a mensagem
+      // de indisponibilidade (sem cooldown anti-força-bruta — a senha não
+      // foi rejeitada) e NUNCA "e-mail ou senha inválidos".
+      const classified = classifyAuthError(err, typeof navigator !== "undefined" && !navigator.onLine);
+      setErrorMessage(classified.kind === "network"
+        ? "Sem conexão com o servidor. Verifique sua internet e tente novamente — suas credenciais não foram rejeitadas."
+        : classified.message);
+      if (classified.kind === "credential") setCooldownTime(10);
     } finally {
+      loginInFlightRef.current = false;
       setLoading(false);
     }
   }
@@ -405,6 +508,31 @@ export default function AuthModal() {
                 <span>Criar Conta</span>
               </button>
             </div>
+
+            {/* Reconectando (discreto): falha de REDE no login automático —
+                não é erro de senha; a tentativa continua sozinha por até 15
+                minutos e dispara na hora quando a conexão voltar. */}
+            {reconnectAttempt > 0 && (
+              <div className="mx-5 mt-4 p-3 bg-amber-500/8 border border-amber-600/25 text-amber-300 text-xs rounded-xl flex items-start gap-2.5 animate-in slide-in-from-top-2 duration-200">
+                <RefreshCw size={15} className="flex-shrink-0 mt-0.5 animate-spin" />
+                <p className="leading-relaxed">
+                  <span className="font-bold">Reconectando…</span> tentativa {reconnectAttempt} — aguardando a conexão com a internet voltar.
+                  O login automático permanece ativo e entra sozinho assim que o servidor responder.
+                </p>
+              </div>
+            )}
+
+            {/* Janela de reconexão esgotada: mensagem clara + retomada manual. */}
+            {reconnectExpired && reconnectAttempt === 0 && (
+              <div className="mx-5 mt-4 p-3 bg-amber-500/8 border border-amber-600/25 text-amber-300 text-xs rounded-xl flex items-start gap-2.5 animate-in slide-in-from-top-2 duration-200">
+                <AlertCircle size={15} className="flex-shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  <span className="font-bold">Sem conexão por mais de 15 minutos.</span> A reconexão automática foi pausada —
+                  verifique sua internet e clique em <span className="font-bold">Entrar</span> para tentar novamente.
+                  Suas credenciais e o login automático continuam salvos.
+                </p>
+              </div>
+            )}
 
             {/* Error Message */}
             {errorMessage && (

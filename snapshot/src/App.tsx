@@ -71,6 +71,7 @@ import { normalizeServerName } from "./constants/servers";
 import { syncNotificationPrefsToCloud } from "./services/notificationPrefsSyncService";
 import { removeTelegramImportEntries, resolveTelegramImportPurchases, subscribeTelegramImports } from "./services/telegramImportsService";
 import { parseTelegramImportEntries } from "./utils/telegramImportEntry";
+import { RECONNECT_WINDOW_MS } from "./utils/authReconnect";
 import { buildAcceptedFriendSet, filterVisibleEntitiesWithException } from "./utils/friendshipAccess";
 import { useModalViewportBounds } from "./hooks/useModalViewportBounds";
 import { hydrateQuestMinLevels, setQuestMinLevelsCloudSaver } from "./hooks/useQuestMinLevels";
@@ -533,6 +534,8 @@ export default function App() {
 
   // Estados de conexão e sincronização para o rodapé
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  /** Aviso curto "Sessão restabelecida" após recuperar a conexão. */
+  const [sessionRestored, setSessionRestored] = useState(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [onlineCount, setOnlineCount] = useState<number>(() => {
     try {
@@ -2855,24 +2858,65 @@ export default function App() {
   }, [cloudParties, currentUser?.uid, userProfile?.status, isSimulation, displayUserName]);
 
   // ============================================================================
-  // ONLINE/OFFLINE DETECTION
+  // ONLINE/OFFLINE DETECTION (auditoria do login automático — corrigido)
   // ============================================================================
-
+  // ANTES: o evento 'offline' deslogava o usuário IMEDIATAMENTE (e o signOut
+  // ainda apagava a preferência de login automático) — qualquer oscilação de
+  // segundos derrubava a sessão e desativava a reconexão sozinha. Essa era a
+  // causa raiz do comportamento relatado.
+  //
+  // AGORA: queda de internet NÃO desloga. A sessão fica preservada — o
+  // Firebase/Firestore operam do cache e re-sincronizam sozinhos quando a
+  // conexão volta (o rodapé mostra "Reconectando…" discretamente). Somente
+  // se a conexão continuar indisponível por 15 MINUTOS contínuos a sessão é
+  // encerrada (regra de autenticação existente), SEM desmarcar o login
+  // automático: o AuthModal exibe a mensagem de limite atingido e permite a
+  // tentativa manual. Voltou a conexão dentro da janela? Nada acontece além
+  // de um aviso curto de sessão restabelecida.
+  const offlineSince = useRef<number>(0);
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
+    let offlineTimer: number | null = null;
+
+    const clearOfflineTimer = () => {
+      if (offlineTimer !== null) { window.clearTimeout(offlineTimer); offlineTimer = null; }
+    };
+
+    const handleOnline = () => {
+      clearOfflineTimer();
+      if (offlineSince.current > 0) {
+        offlineSince.current = 0;
+        // "Sessão restabelecida": aviso curto e discreto no rodapé.
+        setSessionRestored(true);
+        window.setTimeout(() => setSessionRestored(false), 4000);
+      }
+      setIsOnline(true);
+    };
+
     const handleOffline = () => {
       setIsOnline(false);
-      // Ao perder a conexão, desconectar imediatamente para forçar a tela de login.
-      handleSignOut();
+      if (offlineSince.current === 0) offlineSince.current = Date.now();
+      clearOfflineTimer();
+      // Janela de persistência: 15 minutos contínuos sem conexão.
+      offlineTimer = window.setTimeout(() => {
+        if (typeof navigator !== "undefined" && navigator.onLine) return; // voltou no limite
+        // Sinaliza ao AuthModal que a janela esgotou (mensagem clara +
+        // tentativa manual) e encerra a sessão SEM tocar na preferência.
+        try { sessionStorage.setItem("tibia_reconnect_expired", "true"); } catch {}
+        offlineSince.current = 0;
+        handleSignOut().catch(() => {});
+      }, RECONNECT_WINDOW_MS);
     };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
     return () => {
+      clearOfflineTimer();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
+    // handleSignOut vem do provider; listeners re-registrados por render não
+    // mudam o comportamento (estado vive em refs).
   }, [handleSignOut]);
 
   useEffect(() => {
@@ -6492,14 +6536,16 @@ export default function App() {
             <VipAccessButton userProfile={userProfile} />
           </span>
 
-          {/* Status de conexão */}
+          {/* Status de conexão: On / Reconectando… / Sessão restabelecida.
+              Queda de internet NÃO desloga mais (auditoria): o app segue no
+              cache local enquanto o Firebase re-sincroniza sozinho. */}
           <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-red-500 shadow-[0_0_8px_color-mix(in_oklab,var(--color-red-600)_50%,transparent)]'}`} />
-            <span className={`font-medium ${isOnline ? 'text-emerald-500' : 'text-red-300'}`}>
-              {isOnline ? 'On' : 'Off'}
+            <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-amber-500 animate-pulse shadow-[0_0_8px_color-mix(in_oklab,var(--color-amber-500)_50%,transparent)]'}`} />
+            <span className={`font-medium ${isOnline ? 'text-emerald-500' : 'text-amber-300'}`}>
+              {isOnline ? (sessionRestored ? 'Sessão restabelecida' : 'On') : 'Reconectando…'}
             </span>
             {!isOnline && (
-              <span className="text-slate-500 text-[8px]">(usando cache local)</span>
+              <span className="text-slate-500 text-[8px]">(usando cache local — a sessão será mantida por 15 min)</span>
             )}
           </div>
 
@@ -6695,9 +6741,13 @@ export default function App() {
             </button>
             <button
               onClick={() => customConfirm("Deseja realmente desconectar?", () => {
+                // Logout MANUAL: encerra imediatamente e desliga o login
+                // automático de forma explícita (o usuário pediu para sair —
+                // sem religamento nem agora nem no próximo início; e-mail e
+                // senha salvos de "Salvar minhas informações" permanecem).
                 localStorage.setItem("tibia_auto_login", "false");
-                localStorage.removeItem("tibia_saved_email");
-                localStorage.removeItem("tibia_saved_pass");
+                localStorage.removeItem("tibia_saved_email"); // chave legada (morta) — higiene
+                localStorage.removeItem("tibia_saved_pass");  // chave legada (morta) — higiene
                 handleSignOut();
               })}
               className="pt-stage-pulse pt-stage-pulse--rose-700 inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-700/35 bg-[var(--th-bg-base)] text-slate-300 hover:text-slate-100 hover:bg-[var(--th-bg-raised)] hover:border-rose-600/60 hover:shadow-[0_0_12px_color-mix(in_oklab,var(--color-red-600)_12%,transparent)] shadow-[0_0_6px_color-mix(in_oklab,var(--color-red-600)_5%,transparent)] text-[9px] font-medium transition-all duration-200 cursor-pointer"

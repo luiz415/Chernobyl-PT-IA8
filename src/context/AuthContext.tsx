@@ -751,11 +751,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.removeItem("tibia_auth_email");
       localStorage.removeItem("tibia_auth_pass");
     }
-    // Salvar credenciais para auto-login se estiver ativo
-    if (localStorage.getItem("tibia_auto_login") === "true") {
-      localStorage.setItem("tibia_saved_email", btoa(email));
-      localStorage.setItem("tibia_saved_pass", btoa(senha));
-    }
+    // AUDITORIA: as cópias base64 "tibia_saved_email/pass" eram gravadas e
+    // NUNCA lidas em lugar nenhum (legado morto) — escrita removida. O
+    // auto-login usa exclusivamente tibia_auth_email/pass acima; nenhuma
+    // credencial nova passa a ser armazenada.
     if (!isSimulationMode && auth && db) {
       try {
         await setPersistence(auth, browserSessionPersistence);
@@ -780,7 +779,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setCurrentUser(user);
       } catch (e: any) {
-        throw new Error(e.message || "E-mail ou senha inválidos.");
+        // Preserva o código do Firebase no erro re-lançado: quem trata
+        // PRECISA diferenciar queda de rede de credencial inválida
+        // (classifyAuthError) — mensagem crua nunca chega ao usuário.
+        const err = new Error(e.message || "E-mail ou senha inválidos.");
+        (err as any).code = e?.code;
+        throw err;
       }
     } else {
       // Simulation Sign In
@@ -809,7 +813,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }
-  async function signOut() {
+  /**
+   * Encerra a sessão local imediatamente.
+   *
+   * AUDITORIA DO LOGIN AUTOMÁTICO (correção central): este método NÃO apaga
+   * mais a PREFERÊNCIA "Login automático" (`tibia_auto_login`) nem as
+   * credenciais do "Salvar minhas informações" — antes, QUALQUER logout
+   * (inclusive o automático disparado pela queda de internet) desmarcava a
+   * opção sozinho, e era exatamente isso que impedia a reconexão. A
+   * preferência só muda quando O USUÁRIO age: botão "Sair" (App) e o toggle
+   * do AuthModal continuam desligando-a explicitamente.
+   *
+   * `allowAutoRelogin` controla a trava de sessão do auto-login:
+   *   • false (padrão — logout manual, conta recusada/excluída, sessão
+   *     tomada por outro dispositivo): o auto-login NÃO pode religar
+   *     sozinho nesta sessão do app — evita loops de entra-e-sai;
+   *   • true (sessão expirada/token inválido detectado após reconexão):
+   *     o AuthModal pode refazer o login automático imediatamente com as
+   *     credenciais salvas — queda de rede nunca vira tela de login parada.
+   */
+  async function signOut(options?: { allowAutoRelogin?: boolean }) {
     // Limpar activeSessionId do Firestore (sessão única)
     const uid = currentUser?.uid || currentUserRef.current?.uid;
     if (!isSimulationMode && db && uid && activeSessionIdRef.current) {
@@ -824,15 +847,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await fbSignOut(auth);
       } catch (_) {}
     }
-    
-    // Limpeza completa de chaves e estados
+
+    // Limpeza de estado de sessão — PREFERÊNCIAS do usuário são preservadas.
     sessionStorage.removeItem("tibia_sim_session_uid");
-    sessionStorage.removeItem("tibia_auto_login_executed");
-    localStorage.removeItem("tibia_auto_login");
-    localStorage.removeItem("tibia_saved_email");
-    localStorage.removeItem("tibia_saved_pass");
+    if (options?.allowAutoRelogin) {
+      sessionStorage.removeItem("tibia_auto_login_executed");
+    } else {
+      // Trava o religamento automático NESTA sessão do app (a preferência
+      // continua marcada; no próximo início o auto-login funciona normal).
+      sessionStorage.setItem("tibia_auto_login_executed", "true");
+    }
     localStorage.removeItem("tibia_auth_pending_locally");
-    
+
     // Libera o bloqueio de uso excessivo (garante que o modal nunca prenda o usuário)
     try { clearBlock(); } catch {}
     setRateLimited(false);
@@ -842,6 +868,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUserProfile(null);
     setRequestPendingLocally(false);
   }
+
+  // ============================================================================
+  // REVALIDAÇÃO DA SESSÃO AO RECUPERAR A CONEXÃO (auditoria do auto-login)
+  // ============================================================================
+  // Quando o navegador/Electron volta a ficar online (inclusive após
+  // suspensão/retomada do sistema), força a renovação do token do usuário
+  // logado:
+  //   • sucesso → sessão segue válida; Firestore/RTDB retomam sozinhos;
+  //   • falha de REDE → ignora (a conexão ainda está oscilando; o próprio
+  //     SDK continua re-tentando — nenhum logout);
+  //   • falha REAL de autenticação (token revogado/expirado, conta
+  //     desabilitada) → encerra a sessão; se houver credenciais salvas com
+  //     "Login automático", o AuthModal religa sozinho (allowAutoRelogin).
+  // Nenhuma verificação periódica: só no evento 'online' (zero consumo em
+  // regime normal — o Firebase renova tokens sozinho enquanto conectado).
+  // ============================================================================
+  useEffect(() => {
+    if (isSimulationMode || !auth) return;
+    let revalidating = false;
+    const handleOnline = () => {
+      if (revalidating || !auth.currentUser) return;
+      revalidating = true;
+      auth.currentUser.getIdToken(true)
+        .then(() => { revalidating = false; })
+        .catch((error: any) => {
+          revalidating = false;
+          const haystack = `${String(error?.code || "")} ${String(error?.message || "")}`.toLowerCase();
+          const isNetwork = ["network-request-failed", "timeout", "unavailable", "offline", "fetch"]
+            .some(pattern => haystack.includes(pattern)) || (typeof navigator !== "undefined" && !navigator.onLine);
+          if (isNetwork) return; // instabilidade: nunca derruba a sessão
+          console.warn("Sessão inválida detectada ao reconectar — encerrando com religamento automático.", error?.code);
+          signOut({ allowAutoRelogin: true }).catch(() => {});
+        });
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+    // signOut é declaração estável do provider (usa refs internamente).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ============================================================================
   // SESSÃO ÚNICA POR USUÁRIO COM IDENTIDADE PERSISTENTE DO DISPOSITIVO
@@ -934,7 +999,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return "free";
     } catch (e: any) {
       isCheckingSessionRef.current = false;
-      throw new Error(e.message || "E-mail ou senha inválidos.");
+      // Código do Firebase preservado: o AuthModal usa classifyAuthError
+      // para distinguir queda de rede (re-tentável, sem mensagem assustadora)
+      // de credencial inválida (erro real + cooldown).
+      const err = new Error(e.message || "E-mail ou senha inválidos.");
+      (err as any).code = e?.code;
+      throw err;
     }
   }
 
