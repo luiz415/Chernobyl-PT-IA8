@@ -399,21 +399,12 @@ function compactByAuction(byAuction: Record<string, StoredAuctionInterests>): Re
   return compacted;
 }
 
-/**
- * Lê o documento agregado dentro de uma transação e descarta o conteúdo quando
- * ele pertence a outra versão do Bazaar (auto-invalidação por `bazaarVersion`).
- * Entradas no formato legado (array) são normalizadas para o map por uid.
- */
-function readAggregateForVersion(snap: any, bazaarVersion: string): Record<string, StoredAuctionInterests> {
-  if (!snap.exists()) return {};
-  const data = snap.data() as AggregatedInterestsDoc;
-  if (String(data?.bazaarVersion || "") !== bazaarVersion) return {};
-  const normalized: Record<string, StoredAuctionInterests> = {};
-  Object.entries(data?.byAuction || {}).forEach(([auctionId, rawEntries]) => {
-    normalized[auctionId] = normalizeAuctionEntries(rawEntries);
-  });
-  return compactByAuction(normalized);
-}
+// 141ª: readAggregateForVersion foi REMOVIDA — descartava o conteúdo do
+// agregado quando a versão divergia, e a transação que a usava sobrescrevia
+// o doc inteiro: era a causa da perda de interesses recém-marcados (e da
+// regressão de `bazaarVersion` que cegava o /bids e o watcher até a
+// publicação seguinte). A leitura SEM descarte vive dentro de
+// mutateAggregatedInterests.
 
 export function shouldAutoCheckOfficialBazaar(): boolean {
   const last = readNumber(METADATA_CHECK_KEY);
@@ -821,12 +812,29 @@ async function mutateAggregatedInterests(
 
   await runTransaction(db, async tx => {
     const snap = await tx.get(ref);
-    // Conteúdo de outra versão do Bazaar é descartado automaticamente.
-    const current = readAggregateForVersion(snap, bazaarVersion);
-    const mutated = mutate(current);
+    // 141ª — NUNCA descartar o conteúdo vigente do agregado. O comportamento
+    // anterior (readAggregateForVersion: versão divergente ⇒ `{}`) fazia um
+    // clique vindo de um app com lista local DEFASADA sobrescrever o doc
+    // inteiro com apenas a própria entrada: interesses recém-marcados de
+    // TODOS os usuários sumiam e o `bazaarVersion` REGREDIA — e o /bids e o
+    // watcher, que casavam versões, passavam a ignorar os interesses até a
+    // publicação seguinte da lista. Agora a mutação opera sobre o estado
+    // REAL do doc (só a entrada byAuction[auctionId][uid] do executor muda)
+    // e a versão gravada é a MAIS NOVA entre a do doc e a do cliente (ISO
+    // 8601: comparação lexicográfica = cronológica) — o doc nunca regride.
+    // Entrada órfã de versão antiga é inofensiva: o /bids/watcher cruzam por
+    // ID EXATO com a lista vigente e a publicação seguinte a descarta.
+    const data = snap.exists() ? (snap.data() as AggregatedInterestsDoc) : null;
+    const docVersion = String(data?.bazaarVersion || "");
+    const current: Record<string, StoredAuctionInterests> = {};
+    Object.entries(data?.byAuction || {}).forEach(([auctionId, rawEntries]) => {
+      current[auctionId] = normalizeAuctionEntries(rawEntries);
+    });
+    const base = compactByAuction(current);
+    const mutated = mutate(base);
     if (mutated === null) {
       // Nada mudou (duplicata ou remoção inexistente): não gasta escrita.
-      finalByAuction = current;
+      finalByAuction = base;
       return;
     }
     // Compacta: leilões sem interessados somem do documento.
@@ -834,7 +842,7 @@ async function mutateAggregatedInterests(
     // `serverTimestamp()` aqui é VÁLIDO: as entradas vivem em maps aninhados
     // (byAuction.{auctionId}.{uid}.createdAt), nunca dentro de arrays.
     tx.set(ref, {
-      bazaarVersion,
+      bazaarVersion: docVersion > bazaarVersion ? docVersion : bazaarVersion,
       updatedAtMs: now(),
       byAuction: finalByAuction,
       updatedAt: serverTimestamp(),

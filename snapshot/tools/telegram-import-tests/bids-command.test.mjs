@@ -208,6 +208,83 @@ console.log("\n— Valor dos Itens —");
   check("itens: kk personalizado sem cotação ⇒ null (espelho preservado, nunca inventa)", resolve({ personalized: { kk: 10 }, fallbackTotalKk: null, coinRate: 0 }) === null);
 }
 
+// ── 7. selectBidsQuestCharacters (141ª) — interesses frescos, ID exato ──────
+console.log("\n— Seleção de quests do /bids (141ª) —");
+{
+  const NOW = 1_770_000_000_000;
+  const HOUR = 3_600_000;
+  const char = (id, endMs, name = `Char ${id}`) => ({
+    id, name, level: 300, vocation: "Elite Knight", server: "Mystera",
+    auctionEndTs: Math.floor(endMs / 1000), // epoch em SEGUNDOS, como na lista
+    url: `https://rubinot.com.br/bazaar/${id}`,
+  });
+  const select = (characters, byAuction, uid) =>
+    core.selectBidsQuestCharacters({ characters, byAuction, uid, nowMs: NOW });
+
+  const characters = [
+    char("111", NOW + 2 * HOUR),
+    char("222", NOW + HOUR),
+    char("333", NOW - HOUR),            // ENCERRADO (fim no passado)
+    char("444", NOW + 3 * HOUR),
+  ];
+
+  // Interesse recém-marcado aparece na hora — basta estar no agregado.
+  const fresh = select(characters, { "222": { "user-a": { name: "A" } } }, "user-a");
+  check("interesse recém-marcado entra imediatamente (sem gate de versão)",
+    fresh.length === 1 && fresh[0].id === "222");
+
+  // Remoção reflete na hora: uid fora do agregado ⇒ fora do /bids.
+  check("interesse removido some imediatamente",
+    select(characters, { "222": { "user-b": { name: "B" } } }, "user-a").length === 0);
+
+  // Leilão encerrado NUNCA aparece, mesmo com interesse vivo no agregado.
+  check("leilão encerrado é cortado pelo horário real",
+    select(characters, { "333": { "user-a": { name: "A" } } }, "user-a").length === 0);
+
+  // Sem encerramento confirmável (ausente/0) ⇒ não apresenta como atual.
+  const noEnd = [{ ...char("555", NOW + HOUR), auctionEndTs: null }];
+  check("sem horário de encerramento confirmável ⇒ fora da lista",
+    select(noEnd, { "555": { "user-a": { name: "A" } } }, "user-a").length === 0);
+
+  // Repostagem: personagem reaparece com ID NOVO — interesse no ID antigo
+  // (fora da lista vigente) não casa e o ID novo só entra se marcado.
+  const reposted = [char("999", NOW + HOUR, "Sir Repost")];
+  check("ID antigo de repostagem não herda interesse",
+    select(reposted, { "888": { "user-a": { name: "A" } } }, "user-a").length === 0);
+  check("ID novo da repostagem entra quando marcado",
+    select(reposted, { "999": { "user-a": { name: "A" } } }, "user-a").length === 1);
+
+  // Isolamento entre usuários: cada uid só vê os próprios interesses.
+  const shared = { "111": { "user-a": { name: "A" }, "user-b": { name: "B" } }, "444": { "user-b": { name: "B" } } };
+  const ofA = select(characters, shared, "user-a");
+  const ofB = select(characters, shared, "user-b");
+  check("isolamento por usuário (uid exato)",
+    ofA.length === 1 && ofA[0].id === "111"
+    && ofB.length === 2 && ofB.some(c => c.id === "111") && ofB.some(c => c.id === "444"));
+
+  // Formato legado do agregado (array de {uid}) segue aceito.
+  check("formato legado (array) aceito",
+    select(characters, { "222": [{ uid: "user-a" }] }, "user-a").length === 1);
+
+  // Vários leilões terminando no MESMO horário: todos entram e a montagem
+  // ordena cronologicamente sem perder nenhum.
+  const sameEnd = [char("701", NOW + HOUR), char("702", NOW + HOUR), char("703", NOW + 2 * HOUR)];
+  const marked = { "701": { u: { name: "U" } }, "702": { u: { name: "U" } }, "703": { u: { name: "U" } } };
+  const picked = select(sameEnd, marked, "u");
+  const messages = core.buildBidsMessages(picked.map(c => ({
+    auctionId: c.id, name: c.name, level: c.level, vocation: c.vocation, server: c.server,
+    url: c.url, auctionEndMs: core.normalizeEndingMs(c.auctionEndTs), itemsValueRc: null, questStates: {},
+  })), -180, NOW);
+  const plain = messages.join("\n").replace(/<[^>]+>/g, "");
+  check("mesmo horário de término: todos listados (3/3) em ordem cronológica",
+    picked.length === 3 && plain.includes("3 leilões acompanhados")
+    && plain.indexOf("Char 701") < plain.indexOf("Char 703") && plain.indexOf("Char 702") < plain.indexOf("Char 703"));
+
+  // Nenhum interesse ativo ⇒ mensagem curta de lista vazia.
+  const empty = core.buildBidsMessages([], -180, NOW);
+  check("sem leilões ativos ⇒ mensagem curta única", empty.length === 1 && empty[0] === core.bidsEmptyMessage());
+}
+
 // ── Resultado ───────────────────────────────────────────────────────────────
 const failed = results.filter(result => !result.pass);
 console.log(`\n${failed.length === 0 ? "✅" : "❌"} ${results.length - failed.length}/${results.length} testes passaram.`);

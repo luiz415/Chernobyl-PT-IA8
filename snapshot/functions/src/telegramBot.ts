@@ -14,7 +14,6 @@ import {
   DEFAULT_TIMEZONE_OFFSET_MINUTES,
   extractAuctionIdFromUrls,
   hasRelevantLootCore,
-  interestedUidsFromByAuction,
   isLinkCodeFormatValid,
   isPurchaseTriggerText,
   linkInvalidMessage,
@@ -23,6 +22,7 @@ import {
   parseTelegramUpdate,
   purchaseAccountsMessage,
   purchaseNoAccountsMessage,
+  selectBidsQuestCharacters,
   purchaseAlreadyImportedMessage,
   purchaseAlreadyInListMessage,
   purchaseExpiredMessage,
@@ -495,9 +495,10 @@ async function handlePurchaseCallback(command: ParsedTelegramCommand, nowMs: num
 // COMANDO /bids (137ª) — leilões com "Tenho Interesse" do usuário vinculado.
 // ============================================================================
 // FONTES = as MESMAS do watcher de notificações (nenhuma estrutura nova):
-//   • quests: agregado `bazaarInterests/current` (byAuction × uid, com casa-
-//     mento de versão) cruzado com `bazaar/current` — interesses removidos e
-//     leilões fora da lista somem naturalmente (mesmas regras de rotação);
+//   • quests: agregado `bazaarInterests/current` (byAuction × uid) cruzado
+//     por ID EXATO com `bazaar/current` (141ª — sem gate de versão, ver
+//     selectBidsQuestCharacters) — interesses removidos e leilões fora da
+//     lista ou já encerrados somem naturalmente;
 //   • itens (Boss): espelho `bazaarItemsWatch/{uid}` — SÓ o doc do próprio
 //     usuário (keyed por uid; impossível ler o de outro trocando parâmetro,
 //     o uid vem do vínculo autenticado, nunca do comando);
@@ -525,24 +526,25 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
   const tzRaw = Number(prefsData.bazaarTimezoneOffsetMinutes);
   const offsetMinutes = Number.isFinite(tzRaw) ? tzRaw : DEFAULT_TIMEZONE_OFFSET_MINUTES;
 
-  // ── Origem QUESTS: interesses do uid × lista oficial (versões casadas) ──
+  // ── Origem QUESTS: interesses do uid × lista oficial (141ª) ────────────
+  // Cruzamento por ID EXATO de leilão + corte pelo horário REAL de
+  // encerramento — SEM o gate de igualdade de versão. O gate fazia o /bids
+  // descartar TODOS os interesses de quests quando o agregado
+  // dessincronizava da lista (ex.: clique de interesse vindo de um app com
+  // lista local defasada regredia o `bazaarVersion` do agregado) e só se
+  // recuperar na publicação seguinte — interesses recém-marcados sumiam do
+  // comando sem motivo. A segurança que o gate tentava dar já é garantida
+  // pelo próprio ID (repostagem = ID novo, nunca herda interesse) e pelo
+  // cruzamento com a lista VIGENTE (ID fora dela não aparece). Decisão pura
+  // em selectBidsQuestCharacters — coberta pelo harness.
   const interestsData = asRec(interestsSnap.exists ? interestsSnap.data() : undefined);
   const bazaarData = asRec(bazaarSnap.exists ? bazaarSnap.data() : undefined);
-  const listVersion = String(bazaarData.version || "");
-  const interestsVersion = String(interestsData.bazaarVersion || "");
-  const versionsMatch = bazaarSnap.exists && !!listVersion && listVersion === interestsVersion;
-  const myAuctionIds = new Set<string>();
-  if (versionsMatch) {
-    const byAuction = interestedUidsFromByAuction(interestsData.byAuction);
-    Object.entries(byAuction).forEach(([auctionId, uids]) => {
-      if (uids.includes(uid)) myAuctionIds.add(auctionId);
-    });
-  }
-  const questCharacters = myAuctionIds.size > 0 && Array.isArray(bazaarData.characters)
-    ? (bazaarData.characters as unknown[]).map(toWatchCharacter)
-      .filter(character => character.id && myAuctionIds.has(character.id)
-        && normalizeEndingMs(character.auctionEndTs) > nowMs)
-    : [];
+  const questCharacters = selectBidsQuestCharacters({
+    characters: Array.isArray(bazaarData.characters) ? (bazaarData.characters as unknown[]) : [],
+    byAuction: interestsData.byAuction,
+    uid,
+    nowMs,
+  });
 
   // ── Origem ITENS: espelho do próprio uid (RC resolvido por linha) ───────
   let itemsRows = (Array.isArray(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined).rows)

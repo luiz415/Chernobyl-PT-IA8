@@ -1296,7 +1296,13 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
           itemsValueRc: rate > 0 ? computeItemRC(rate, kk) : null,
         };
       })
-      .filter(row => row.auctionEndTs > nowMs); // encerrado não entra no espelho
+      // 141ª — CORREÇÃO DE UNIDADES: `auctionEndTs` está em SEGUNDOS
+      // (normalizeAuctionEndTimestamp) e `nowMs` em MILISSEGUNDOS. A
+      // comparação antiga (`row.auctionEndTs > nowMs`) era SEMPRE falsa —
+      // o espelho `bazaarItemsWatch/{uid}` era regravado vazio (ou ficava
+      // defasado no servidor), e marcações novas da guia de itens nunca
+      // chegavam ao /bids nem ao watcher do Telegram.
+      .filter(row => row.auctionEndTs * 1000 > nowMs); // encerrado não entra no espelho
     const state = itemsWatchFlushRef.current;
     state.run = () => {
       state.run = null;

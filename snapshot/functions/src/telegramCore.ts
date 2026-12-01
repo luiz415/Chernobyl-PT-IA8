@@ -1517,6 +1517,48 @@ export function planFinalCountdownAlerts(input: {
 /** Limite real do sendMessage é 4096 chars; folga para nunca estourar. */
 export const BIDS_MESSAGE_CHAR_LIMIT = 3800;
 
+/**
+ * Seleciona os personagens de QUESTS do /bids (141ª) — decisão PURA.
+ *
+ * Regras (nesta ordem, todas obrigatórias):
+ *   1. INTERESSE DO PRÓPRIO uid, casado por ID EXATO de leilão. O ID é a
+ *      identidade do leilão no Bazaar: uma repostagem do MESMO personagem
+ *      gera ID novo e NUNCA herda o interesse do ID antigo — por isso o
+ *      cruzamento dispensa o antigo gate de igualdade de versão
+ *      (`bazaarVersion` × `bazaar/current.version`), que fazia o comando
+ *      IGNORAR interesses legítimos sempre que o agregado dessincronizava
+ *      (ex.: clique vindo de um app com lista local defasada) e só se
+ *      recuperar na publicação seguinte da lista.
+ *   2. O personagem precisa estar na LISTA OFICIAL VIGENTE (`characters`) —
+ *      interesse órfão de uma versão anterior não encontra o ID e some
+ *      naturalmente; nada de versão antiga é apresentado como atual.
+ *   3. Encerramento REAL no futuro: `auctionEndTs` é epoch ABSOLUTO (s ou
+ *      ms, normalizado) — a comparação com `nowMs` independe de fuso (o
+ *      fuso só entra na FORMATAÇÃO do horário, nunca no corte). Sem
+ *      encerramento confirmável (ausente/0/inválido) a linha NÃO entra:
+ *      melhor omitir do que apresentar dado desatualizado como atual.
+ */
+export function selectBidsQuestCharacters(input: {
+  characters: unknown[];
+  byAuction: unknown;
+  uid: string;
+  nowMs: number;
+}): WatchCharacter[] {
+  const uid = String(input.uid || "").trim();
+  if (!uid || !Array.isArray(input.characters)) return [];
+  const byAuction = interestedUidsFromByAuction(input.byAuction);
+  const myAuctionIds = new Set<string>();
+  Object.entries(byAuction).forEach(([auctionId, uids]) => {
+    if (uids.includes(uid)) myAuctionIds.add(auctionId);
+  });
+  if (myAuctionIds.size === 0) return [];
+  return input.characters
+    .map(toWatchCharacter)
+    .filter(character => character.id
+      && myAuctionIds.has(character.id)
+      && normalizeEndingMs(character.auctionEndTs) > input.nowMs);
+}
+
 export interface BidsEntry {
   auctionId: string;
   name: string;
