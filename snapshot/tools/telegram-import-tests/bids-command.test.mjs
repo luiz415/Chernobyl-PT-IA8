@@ -173,6 +173,14 @@ console.log("\n— Valor dos Itens —");
   check("kk personalizado × cotação", resolve({ personalized: { kk: 10 }, fallbackTotalKk: 50, coinRate: 100 }) === core.computeItemRcCore(100, 10));
   check("sem personalização ⇒ fallback total × cotação", resolve({ personalized: null, fallbackTotalKk: 50, coinRate: 100 }) === core.computeItemRcCore(100, 50));
   check("sem nada confiável ⇒ null", resolve({ personalized: null, fallbackTotalKk: null, coinRate: 100 }) === null);
+
+  // 138ª — regra do canal de ITENS (watcher e /bids): personalizado vence o
+  // RC do espelho; sem personalização aplicável (null) o espelho permanece
+  // (decisão `personalizedRc !== null ? personalizedRc : mirrorRc`).
+  check("itens: rc personalizado 0 é VÁLIDO (vence o espelho)", resolve({ personalized: { rc: 0 }, fallbackTotalKk: null, coinRate: 0 }) === 0);
+  check("itens: kk personalizado 0 ⇒ 0 mesmo sem cotação", resolve({ personalized: { kk: 0 }, fallbackTotalKk: null, coinRate: 0 }) === 0);
+  check("itens: sem personalização ⇒ null (espelho preservado pelo chamador)", resolve({ personalized: null, fallbackTotalKk: null, coinRate: 500 }) === null);
+  check("itens: kk personalizado sem cotação ⇒ null (espelho preservado, nunca inventa)", resolve({ personalized: { kk: 10 }, fallbackTotalKk: null, coinRate: 0 }) === null);
 }
 
 // ── Resultado ───────────────────────────────────────────────────────────────

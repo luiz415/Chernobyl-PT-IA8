@@ -134,9 +134,13 @@ console.log("\n— Corrompidas, vazias e dedupe —");
 // ── 4. Mensagens do bot (auditoria: confirmação honesta) ────────────────────
 console.log("\n— Mensagens pós-auditoria —");
 {
-  check("sucesso promete sincronização em instantes com o app aberto", core.purchaseDoneMessage("X").includes("em instantes"));
+  // 138ª: textos padronizados (mais curtos) — as GARANTIAS continuam:
+  // sucesso promete entrada automática na lista; falha deixa explícito que
+  // nada foi gravado e instrui o retry com "Sim".
+  const done = core.purchaseDoneMessage("X");
+  check("sucesso promete entrada automática na lista pessoal", done.includes("automaticamente") && done.includes("lista pessoal"));
   const fail = core.purchaseSaveFailedMessage();
-  check("falha de gravação: mensagem explícita + instrução de retry", fail.includes("Não foi possível registrar") && fail.includes("Sim"));
+  check("falha de gravação: explícita (nada gravado) + instrução de retry", fail.includes("nada foi gravado") && fail.includes("Sim"));
 }
 
 // ── Resultado ───────────────────────────────────────────────────────────────

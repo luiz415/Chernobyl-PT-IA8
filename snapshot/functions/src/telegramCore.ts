@@ -919,49 +919,48 @@ export function checkLinkCodeDoc(
 
 // ── Textos das respostas do bot (fonte única, testável) ─────────────────────
 
+// 138ª — PADRÃO DAS RESPOSTAS: curtas, diretas e profissionais. Estrutura:
+// 1ª linha = status/título (no máx. 1 emoji identificador); linhas seguintes
+// = só o essencial (próxima ação do usuário). Sem repetições.
+
 export function linkSuccessMessage(firstName: string): string {
   const who = String(firstName || "").trim();
   return [
-    `✅ <b>Conta vinculada${who ? `, ${escapeTelegramHtml(who)}` : ""}!</b>`,
+    `✅ <b>Conta vinculada${who ? `, ${escapeTelegramHtml(who)}` : ""}.</b>`,
     "",
-    "Você vai receber aqui os alertas de encerramento dos leilões marcados com <b>Tenho Interesse</b> no Painel Bazaar do Chernobyl PT.",
-    "",
-    "A antecedência do aviso é a mesma configurada no painel (\u201CNotificar com X min\u201D).",
-    "Para parar de receber e desfazer o vínculo, envie /stop a qualquer momento.",
+    "Você receberá aqui os alertas dos leilões marcados com <b>Tenho Interesse</b>.",
+    "Comandos: /bids — seus leilões acompanhados · /stop — desfazer o vínculo.",
   ].join("\n");
 }
 
 export function linkInvalidMessage(reason: "missing" | "expired" | "invalid"): string {
-  const motivo = reason === "expired"
-    ? "Este código de vinculação <b>expirou</b>."
-    : "Este código de vinculação é <b>inválido ou já foi utilizado</b>.";
+  const motivo = reason === "expired" ? "Código expirado." : "Código inválido ou já utilizado.";
   return [
-    `⚠️ ${motivo}`,
-    "",
-    "Abra o Chernobyl PT → <b>Configurar Notificações</b> → <b>Vincular Telegram</b> para gerar um novo código (validade de 10 minutos).",
+    `⚠️ <b>${motivo}</b>`,
+    "Gere um novo no app: <b>Configurar Notificações → Vincular Telegram</b> (validade de 10 minutos).",
   ].join("\n");
 }
 
 export function startWithoutCodeMessage(): string {
   return [
     "👋 <b>Chernobyl PT</b>",
-    "",
-    "Para vincular sua conta e receber os alertas de leilão, abra o Chernobyl PT → <b>Configurar Notificações</b> → <b>Vincular Telegram</b> e toque no link gerado.",
+    "Para vincular sua conta, abra o app em <b>Configurar Notificações → Vincular Telegram</b> e toque no link gerado.",
   ].join("\n");
 }
 
 export function stopDoneMessage(removedCount: number): string {
   return removedCount > 0
-    ? "🔕 <b>Vínculo desfeito.</b> Você não receberá mais alertas do Chernobyl PT neste chat. Para religar, vincule novamente pelo aplicativo."
-    : "Este chat não possui vínculo ativo com o Chernobyl PT. Nada foi alterado.";
+    ? "🔕 <b>Vínculo desfeito.</b> Este chat não receberá mais alertas. Para voltar, vincule novamente pelo app."
+    : "Este chat não possui vínculo ativo. Nada foi alterado.";
 }
 
 export function unknownCommandMessage(): string {
   return [
-    "🤖 Comandos disponíveis:",
-    "/stop — desfazer o vínculo e parar os alertas.",
+    "🤖 <b>Comandos</b>",
+    "/bids — seus leilões com Tenho Interesse",
+    "/stop — desfazer o vínculo",
     "",
-    "A vinculação é feita pelo aplicativo: Configurar Notificações → Vincular Telegram.",
+    "Para registrar uma compra, toque em <b>🛒 Comprado</b> na notificação do personagem.",
   ].join("\n");
 }
 
@@ -1322,12 +1321,12 @@ export function purchaseAccountsMessage(payload: TelegramPurchasePayload, accoun
     // Botões (136ª) + lista numerada: a resposta DIGITADA (número ou nome)
     // continua funcionando — compatibilidade com quem prefere texto ou com
     // clientes sem suporte a botões.
-    lines.push("Em qual <b>conta</b> o personagem foi comprado? Toque em um botão abaixo — ou responda com o número/nome (contas novas: digite o nome):");
+    lines.push("<b>Conta da compra?</b> Toque em um botão ou responda com o número/nome:");
     accounts.forEach((account, index) => lines.push(`${index + 1}) ${escapeTelegramHtml(account)}`));
   } else {
-    lines.push("Em qual <b>conta</b> o personagem foi comprado? Digite o nome da conta (até 40 caracteres):");
+    lines.push("<b>Conta da compra?</b> Digite o nome da conta (até 40 caracteres):");
   }
-  lines.push("", "Envie <b>Cancelar</b> (ou toque em ❌) a qualquer momento para desistir.");
+  lines.push("", "Para desistir, toque em ❌ ou envie <b>Cancelar</b>.");
   return lines.join("\n");
 }
 
@@ -1379,20 +1378,20 @@ export function purchaseStageKeyboard(stage: PendingTelegramImport["stage"], acc
 
 export function purchaseAccountRetryMessage(accounts: string[]): string {
   return (accounts || []).length > 0
-    ? `⚠️ Conta inválida. Responda com um número de 1 a ${accounts.length} ou digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres). Ou envie <b>Cancelar</b>.`
-    : `⚠️ Conta inválida. Digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) ou envie <b>Cancelar</b>.`;
+    ? `⚠️ Conta inválida. Responda com um número de 1 a ${accounts.length} ou o nome (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) — ou envie <b>Cancelar</b>.`
+    : `⚠️ Conta inválida. Digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) — ou envie <b>Cancelar</b>.`;
 }
 
 export function purchaseValueMessage(account: string): string {
   return [
     `Conta: <b>${escapeTelegramHtml(account)}</b> ✅`,
     "",
-    "Qual foi o <b>valor pago em RC</b>? Responda somente com números — sem limite de tamanho (ex.: 15000, 250000 ou 2500000; pontos de milhar são aceitos: 2.500.000).",
+    "Qual foi o <b>valor pago em RC</b>? Responda apenas com números (ex.: 15000 ou 2.500.000).",
   ].join("\n");
 }
 
 export function purchaseValueRetryMessage(): string {
-  return "⚠️ Valor inválido. O valor pago deve conter somente números, sem limite de tamanho (em RC, ex.: 15000 ou 2.500.000). Ou envie <b>Cancelar</b>.";
+  return "⚠️ Valor inválido. Envie apenas números (ex.: 15000 ou 2.500.000) — ou <b>Cancelar</b>.";
 }
 
 export function purchaseSummaryMessage(pending: PendingTelegramImport): string {
@@ -1410,19 +1409,18 @@ export function purchaseSummaryMessage(pending: PendingTelegramImport): string {
   if (payload.itemsValueRc !== null) {
     lines.push(`<b>Valor dos Itens:</b> ${escapeTelegramHtml(formatRcLabel(payload.itemsValueRc))}`);
   }
-  lines.push("", "Toque em <b>✅ Confirmar</b> para concluir ou <b>❌ Cancelar</b> para desistir (responder <b>Sim</b>/<b>Cancelar</b> também funciona).");
+  lines.push("", "Toque em <b>✅ Confirmar</b> ou <b>❌ Cancelar</b> — responder <b>Sim</b>/<b>Cancelar</b> também vale.");
   return lines.join("\n");
 }
 
 export function purchaseConfirmRetryMessage(): string {
-  return "Responda <b>Sim</b> para confirmar a importação ou <b>Cancelar</b> para desistir.";
+  return "Responda <b>Sim</b> para confirmar ou <b>Cancelar</b> para desistir.";
 }
 
 export function purchaseDoneMessage(name: string): string {
   return [
-    `✅ <b>Compra registrada!</b>`,
-    "",
-    `<b>${escapeTelegramHtml(name)}</b> entra na sua lista pessoal automaticamente — em instantes se o Chernobyl PT estiver aberto, ou assim que você abri-lo — com conta, valor pago, quests e itens importados como no botão "+" do Painel Bazaar.`,
+    "✅ <b>Compra registrada.</b>",
+    `<b>${escapeTelegramHtml(name)}</b> entrará na sua lista pessoal automaticamente na próxima vez que o Chernobyl PT estiver aberto — com conta, valor pago, quests e itens, como no botão "+" do Painel Bazaar.`,
   ].join("\n");
 }
 
@@ -1433,9 +1431,8 @@ export function purchaseDoneMessage(name: string): string {
  */
 export function purchaseSaveFailedMessage(): string {
   return [
-    "⚠️ <b>Não foi possível registrar a compra agora.</b>",
-    "",
-    "Nada foi gravado. Responda <b>Sim</b> novamente em instantes para tentar de novo, ou <b>Cancelar</b> para desistir.",
+    "⚠️ <b>Falha ao registrar — nada foi gravado.</b>",
+    "Responda <b>Sim</b> para tentar novamente ou <b>Cancelar</b> para desistir.",
   ].join("\n");
 }
 
@@ -1483,12 +1480,15 @@ export function bidsEmptyMessage(): string {
     "📋 <b>Seus próximos Bids</b>",
     "",
     "Você não tem nenhum leilão com <b>Tenho Interesse</b> no momento.",
-    "Marque personagens no Painel Bazaar do Chernobyl PT e consulte aqui com /bids.",
+    "Marque personagens no Painel Bazaar e consulte novamente com /bids.",
   ].join("\n");
 }
 
 export function bidsLinkRequiredMessage(): string {
-  return "⚠️ Este chat não está vinculado a nenhuma conta do Chernobyl PT. Vincule pelo app (Configurações de Notificação → Telegram) e tente /bids novamente.";
+  return [
+    "⚠️ <b>Chat não vinculado.</b>",
+    "Vincule pelo app em <b>Configurar Notificações → Vincular Telegram</b> e envie /bids novamente.",
+  ].join("\n");
 }
 
 /**
@@ -1545,33 +1545,29 @@ export function buildBidsMessages(entries: BidsEntry[], offsetMinutes: number, n
 }
 
 export function purchaseExpiredMessage(): string {
-  return "⌛ A conversa de importação anterior expirou. Responda <b>Comprado</b> novamente na notificação do personagem para recomeçar.";
+  return "⌛ A importação anterior expirou. Toque em <b>🛒 Comprado</b> na notificação para recomeçar.";
 }
 
 export function purchaseLinkRequiredMessage(): string {
   return [
-    "⚠️ Este chat não está vinculado a nenhuma conta do Chernobyl PT.",
-    "",
-    "Abra o aplicativo → <b>Configurar Notificações</b> → <b>Vincular Telegram</b> e toque no link gerado. Depois responda <b>Comprado</b> novamente na notificação.",
+    "⚠️ <b>Chat não vinculado.</b>",
+    "Vincule pelo app em <b>Configurar Notificações → Vincular Telegram</b> e tente novamente.",
   ].join("\n");
 }
 
 export function purchaseReplyRequiredMessage(): string {
-  return [
-    "Para importar um personagem comprado, use a função <b>Responder</b> do Telegram na notificação do personagem (a mensagem \"LEILÃO PRÓXIMO DO ENCERRAMENTO\") e escreva <b>Comprado</b>.",
-  ].join("\n");
+  return "Para registrar uma compra, toque em <b>🛒 Comprado</b> na notificação do personagem — ou use <b>Responder</b> nela e escreva <b>Comprado</b>.";
 }
 
 export function purchaseNotFoundMessage(): string {
   return [
-    "⚠️ Não foi possível identificar o personagem desta mensagem.",
-    "",
-    "Os dados do leilão não estão mais disponíveis (notificação muito antiga). Adicione o personagem pelo botão \"+\" da coluna Comprado no Painel Bazaar do aplicativo.",
+    "⚠️ <b>Leilão não identificado</b> — a notificação é antiga e os dados não estão mais disponíveis.",
+    "Adicione o personagem pelo botão \"+\" da coluna Comprado, no Painel Bazaar.",
   ].join("\n");
 }
 
 export function purchaseAlreadyImportedMessage(name: string): string {
-  return `✅ A compra de <b>${escapeTelegramHtml(name)}</b> já foi registrada por esta notificação. Nada foi duplicado.`;
+  return `✅ A compra de <b>${escapeTelegramHtml(name)}</b> já foi registrada — nada foi duplicado.`;
 }
 
 export function purchaseAlreadyInListMessage(name: string): string {

@@ -540,16 +540,35 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
         && normalizeEndingMs(character.auctionEndTs) > nowMs)
     : [];
 
-  // ── Origem ITENS: espelho do próprio uid (RC já resolvido por linha) ────
-  const itemsRows = (Array.isArray(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined).rows)
+  // ── Origem ITENS: espelho do próprio uid (RC resolvido por linha) ───────
+  let itemsRows = (Array.isArray(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined).rows)
     ? (asRec(itemsWatchSnap.data()).rows as unknown[])
     : [])
     .map(toWatchCharacter)
     .filter(row => row.id && normalizeEndingMs(row.auctionEndTs) > nowMs);
 
-  // ── Valor dos Itens dos candidatos de QUESTS (leituras condicionais) ────
+  // TRAVA DE CARGO NO BACKEND (138ª): "Personagens com Itens" é EXCLUSIVO
+  // do Boss. As Rules impedem não-Boss de escrever o espelho, mas quem
+  // PERDEU o cargo depois não pode continuar consultando os dados restritos
+  // — o papel é reconferido aqui (1 leitura, só quando o espelho tem linhas
+  // vivas). As quests do /bids não dependem de cargo.
+  if (itemsRows.length > 0) {
+    const userSnap = await firestore.collection("users").doc(uid).get();
+    const role = String(asRec(userSnap.exists ? userSnap.data() : undefined).role || "");
+    if (role !== "Boss") {
+      logger.warn("Telegram /bids: espelho de itens ignorado (sem cargo Boss)", { uid });
+      itemsRows = [];
+    }
+  }
+
+  // ── Valor dos Itens (138ª: personalizado vale para AS DUAS origens) ─────
+  // 1º o personalizado MAIS ATUALIZADO do próprio usuário (bazaarItemValues,
+  // identidade nome|servidor; zero = valor válido); 2º fallback — quests:
+  // itemsTotalKk × cotação global; itens: RC do espelho (nunca substituído
+  // por valor mais antigo/nulo). Leituras condicionais: só com candidatos.
   const questValueByAuction = new Map<string, number | null>();
-  if (questCharacters.length > 0) {
+  const itemsValueByAuction = new Map<string, number | null>();
+  if (questCharacters.length > 0 || itemsRows.length > 0) {
     const [valuesSnap, settingsSnap] = await Promise.all([
       firestore.collection("bazaarItemValues").doc(uid).get(),
       firestore.collection("appSettings").doc("global").get(),
@@ -558,21 +577,32 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
     const coinRates = sanitizeServerCoinRates(
       settingsSnap.exists ? asRec(settingsSnap.data()).serverCoinRates : undefined,
     );
-    questCharacters.forEach(character => {
-      const identityKey = bazaarCharacterValueKey(character.name, character.server);
-      const rawEntry = (identityKey && values[identityKey]) || values[character.id];
-      const personalized = rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
+    const personalizedOf = (name: string, server: string, auctionId: string) => {
+      const identityKey = bazaarCharacterValueKey(name, server);
+      const rawEntry = (identityKey && values[identityKey]) || values[auctionId];
+      return rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
         ? (rawEntry as { kk?: unknown; rc?: unknown })
         : null;
+    };
+    questCharacters.forEach(character => {
       const fallbackTotalKk = typeof character.itemsTotalKk === "number"
         && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
         ? character.itemsTotalKk
         : null;
       questValueByAuction.set(character.id, resolveItemsValueRc({
-        personalized,
+        personalized: personalizedOf(character.name, character.server, character.id),
         fallbackTotalKk,
         coinRate: serverCoinRateOf(coinRates, character.server),
       }));
+    });
+    itemsRows.forEach(row => {
+      const personalizedRc = resolveItemsValueRc({
+        personalized: personalizedOf(row.name, row.server, row.id),
+        fallbackTotalKk: null,
+        coinRate: serverCoinRateOf(coinRates, row.server),
+      });
+      const mirrorRc = typeof row.itemsValueRc === "number" && Number.isFinite(row.itemsValueRc) ? row.itemsValueRc : null;
+      itemsValueByAuction.set(row.id, personalizedRc !== null ? personalizedRc : mirrorRc);
     });
   }
 
@@ -599,7 +629,7 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
   });
   itemsRows.forEach(row => {
     const existing = byAuctionId.get(row.id);
-    const rowRc = typeof row.itemsValueRc === "number" && Number.isFinite(row.itemsValueRc) ? row.itemsValueRc : null;
+    const rowRc = itemsValueByAuction.get(row.id) ?? null;
     if (existing) {
       if (existing.itemsValueRc === null && rowRc !== null) existing.itemsValueRc = rowRc;
       return;

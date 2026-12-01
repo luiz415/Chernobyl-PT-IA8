@@ -373,7 +373,7 @@ export const bazaarEndingWatch = onSchedule(
     });
 
     // ── Origem ITENS: espelho por dono (linhas já na janela) ────────────────
-    const itemsMirrors: { ownerUid: string; rows: WatchCharacter[] }[] = [];
+    let itemsMirrors: { ownerUid: string; rows: WatchCharacter[] }[] = [];
     itemsWatchSnap.docs.forEach(docSnap => {
       const ownerUid = String(docSnap.id || "").trim();
       if (!ownerUid) return;
@@ -382,6 +382,30 @@ export const bazaarEndingWatch = onSchedule(
         .filter(row => isItemsRowCandidate(row, nowMs));
       if (rows.length > 0) itemsMirrors.push({ ownerUid, rows });
     });
+
+    // TRAVA DE CARGO NO BACKEND (138ª): a guia "Personagens com Itens" é
+    // EXCLUSIVA do Boss. As Rules já impedem não-Boss de ESCREVER o espelho,
+    // mas um usuário que PERDEU o cargo depois de gravá-lo continuaria
+    // recebendo os dados restritos — por isso o papel é reconferido AQUI, a
+    // cada envio em potencial (leituras só quando há espelho com candidatos
+    // na janela, i.e. raramente). Espelho de quem não é mais Boss é ignorado
+    // por completo nesta execução.
+    if (itemsMirrors.length > 0) {
+      const ownerSnaps = await getAllChunked(
+        itemsMirrors.map(mirror => firestore.collection("users").doc(mirror.ownerUid)),
+      );
+      const bossUids = new Set<string>();
+      ownerSnaps.forEach(snap => {
+        if (snap.exists && String(record(snap.data()).role || "") === "Boss") bossUids.add(snap.id);
+      });
+      const blocked = itemsMirrors.filter(mirror => !bossUids.has(mirror.ownerUid));
+      if (blocked.length > 0) {
+        logger.warn("Bazaar watch: espelho de itens ignorado (dono sem cargo Boss)", {
+          uids: blocked.map(mirror => mirror.ownerUid),
+        });
+      }
+      itemsMirrors = itemsMirrors.filter(mirror => bossUids.has(mirror.ownerUid));
+    }
 
     if (questCandidates.length === 0 && itemsMirrors.length === 0) return;
 
@@ -470,18 +494,22 @@ export const bazaarEndingWatch = onSchedule(
     let telegramPlans = [...questsPlan.telegramPlans, ...itemsTelegramPlans];
     if (notificationPlans.length === 0 && telegramPlans.length === 0) return;
 
-    // 5. "Valor dos Itens" (RC) do canal de QUESTS — ordem exigida (132ª):
-    //    1º o valor PERSONALIZADO do PRÓPRIO destinatário (bazaarItemValues,
-    //    entrada por IDENTIDADE `nome|servidor` — sobrevive à repostagem do
-    //    leilão; o id legado continua aceito na transição); 2º FALLBACK com
-    //    o total CALCULADO embutido na lista (itemsTotalKk, o mesmo da
-    //    coluna) × cotação global do servidor. Leituras SÓ quando há envio
-    //    devido neste tick: docs de valores dos destinatários + 1 doc de
-    //    cotações (o canal de itens já traz o RC resolvido no espelho).
-    const questValueUids = Array.from(new Set(questsPlan.telegramPlans.map(plan => plan.userId)));
-    if (questValueUids.length > 0) {
+    // 5. "Valor dos Itens" (RC) — ordem exigida (132ª, estendida ao canal de
+    //    ITENS na 138ª): 1º o valor PERSONALIZADO e MAIS ATUALIZADO do
+    //    PRÓPRIO destinatário (bazaarItemValues, entrada por IDENTIDADE
+    //    `nome|servidor` — sobrevive à repostagem; o id legado continua
+    //    aceito na transição); 2º FALLBACK calculado:
+    //      • quests: itemsTotalKk embutido na lista × cotação global;
+    //      • itens: RC já resolvido no espelho do painel (pode estar
+    //        DEFASADO em relação ao modal "Ver" — por isso o personalizado
+    //        passa na frente; sem personalização, ele permanece válido).
+    //    Zero personalizado é VALOR VÁLIDO (≠ ausência). Leituras SÓ quando
+    //    há envio devido neste tick: docs de valores dos destinatários + 1
+    //    doc de cotações.
+    const valueUids = Array.from(new Set(telegramPlans.map(plan => plan.userId)));
+    if (valueUids.length > 0) {
       const [valueSnaps, settingsSnap] = await Promise.all([
-        getAllChunked(questValueUids.map(uid => firestore.collection(ITEM_VALUES_COLLECTION).doc(uid))),
+        getAllChunked(valueUids.map(uid => firestore.collection(ITEM_VALUES_COLLECTION).doc(uid))),
         firestore.collection("appSettings").doc("global").get(),
       ]);
       const valuesByUid: Record<string, Record<string, unknown>> = {};
@@ -492,8 +520,8 @@ export const bazaarEndingWatch = onSchedule(
         settingsSnap.exists ? record(settingsSnap.data()).serverCoinRates : undefined,
       );
       const candidateById = new Map(questCandidates.map(character => [character.id, character]));
+      const questPlanSet = new Set(questsPlan.telegramPlans);
       telegramPlans = telegramPlans.map(plan => {
-        if (!questsPlan.telegramPlans.includes(plan)) return plan;
         const values = valuesByUid[plan.userId];
         const identityKey = bazaarCharacterValueKey(plan.name, plan.server);
         // Identidade primeiro; id de leilão depois (entradas gravadas pela
@@ -502,20 +530,31 @@ export const bazaarEndingWatch = onSchedule(
         const personalized = rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
           ? (rawEntry as { kk?: unknown; rc?: unknown })
           : null;
-        const character = candidateById.get(plan.auctionId);
-        const fallbackTotalKk = character
-          && typeof character.itemsTotalKk === "number"
-          && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
-          ? character.itemsTotalKk
-          : null;
-        return {
-          ...plan,
-          itemsValueRc: resolveItemsValueRc({
-            personalized,
-            fallbackTotalKk,
-            coinRate: serverCoinRateOf(coinRates, plan.server),
-          }),
-        };
+        if (questPlanSet.has(plan)) {
+          const character = candidateById.get(plan.auctionId);
+          const fallbackTotalKk = character
+            && typeof character.itemsTotalKk === "number"
+            && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
+            ? character.itemsTotalKk
+            : null;
+          return {
+            ...plan,
+            itemsValueRc: resolveItemsValueRc({
+              personalized,
+              fallbackTotalKk,
+              coinRate: serverCoinRateOf(coinRates, plan.server),
+            }),
+          };
+        }
+        // Canal de ITENS: personalizado vence; SEM personalização aplicável
+        // o RC do espelho permanece — um valor VÁLIDO nunca é substituído
+        // por nada mais antigo/nulo.
+        const personalizedRc = resolveItemsValueRc({
+          personalized,
+          fallbackTotalKk: null,
+          coinRate: serverCoinRateOf(coinRates, plan.server),
+        });
+        return personalizedRc !== null ? { ...plan, itemsValueRc: personalizedRc } : plan;
       });
     }
 
