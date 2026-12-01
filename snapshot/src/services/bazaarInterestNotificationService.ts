@@ -160,7 +160,7 @@ function clearTimerIfIdle(): void {
 //     nunca atrasam nem duplicam repetições (o alvo recalculado é o mesmo).
 // ============================================================================
 
-/** Pausa entre as duas batidas de som de uma MESMA repetição. */
+/** Pausa entre as batidas de som de uma MESMA repetição. */
 const REPEAT_SOUND_GAP_MS = 400;
 
 function clearChannelRepeats(channel: AlertChannel): void {
@@ -196,14 +196,20 @@ function fireRepeatTick(channel: AlertChannel, key: string, auctionId: string, e
   if (!stillEligible) return;                       // saiu da lista/interesse
   const nowMs = Date.now();
   if (nowMs >= endMs) return;                       // NUNCA após o encerramento
-  // Som 2× — mesmo canal de som das notificações (respeita a preferência
+  // Som — mesmo canal de som das notificações (respeita a preferência
   // global de som internamente) + o gate do TIPO "leilão encerrando".
+  // 2 batidas por repetição; na ÚLTIMA repetição da grade (a que soa 30s
+  // antes do fim — `computeNextRepeatAtMs` já não tem próximo instante) são
+  // 3 batidas (142ª). Intervalo entre batidas e horários da grade intactos.
   if (isNotificationTypeEnabled("bazaar_interest_ending")) {
+    const strokes = computeNextRepeatAtMs(endMs, nowMs) === null ? 3 : 2;
     playNotificationSound();
-    window.setTimeout(() => {
-      // A 2ª batida também nunca soa após o fim (regra temporal segura).
-      if (Date.now() < endMs && readBazarRepeatAlert()) playNotificationSound();
-    }, REPEAT_SOUND_GAP_MS);
+    for (let i = 1; i < strokes; i += 1) {
+      window.setTimeout(() => {
+        // Batidas seguintes também nunca soam após o fim (regra temporal segura).
+        if (Date.now() < endMs && readBazarRepeatAlert()) playNotificationSound();
+      }, i * REPEAT_SOUND_GAP_MS);
+    }
   }
   // Próximo instante da grade absoluta (ou fim das repetições).
   scheduleRepeatTick(channel, key, auctionId, endMs);

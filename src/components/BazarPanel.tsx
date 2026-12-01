@@ -1421,10 +1421,11 @@ export function BazaarNotifySettingsControl({ appliedMinutes, onApplyMinutes }: 
       <span className="h-4 w-px bg-white/10" aria-hidden="true" />
       {/* "REPETIR ALERTA" — após o alerta inicial de um leilão de interesse,
           repete o SOM a cada 30s (2 toques rápidos por repetição; a última
-          EXATAMENTE 30s antes do fim), sem notificações adicionais. */}
+          EXATAMENTE 30s antes do fim, com 3 toques — 142ª), sem
+          notificações adicionais. */}
       <label
         className="inline-flex cursor-pointer items-center gap-1"
-        title="Repetir Alerta: após a notificação inicial de encerramento de um leilão com 'Tenho Interesse', repete o SOM do alerta a cada 30 segundos (tocado 2 vezes em sequência rápida a cada repetição), sem novas notificações no centro/desktop. A última repetição ocorre exatamente 30 segundos antes do encerramento e nenhuma após o fim. Desmarcar interrompe imediatamente as repetições pendentes."
+        title="Repetir Alerta: após a notificação inicial de encerramento de um leilão com 'Tenho Interesse', repete o SOM do alerta a cada 30 segundos (tocado 2 vezes em sequência rápida a cada repetição; a última repetição toca 3 vezes), sem novas notificações no centro/desktop. A última repetição ocorre exatamente 30 segundos antes do encerramento e nenhuma após o fim. Desmarcar interrompe imediatamente as repetições pendentes."
       >
         <input
           type="checkbox"
