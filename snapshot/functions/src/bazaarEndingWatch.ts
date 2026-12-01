@@ -10,10 +10,12 @@ import {
   bazaarCharacterValueKey,
   buildTelegramEndingMessage,
   endingDocMarkerId,
+  FINAL_COUNTDOWN_MESSAGE,
   hasRelevantLootCore,
   interestedUidsFromByAuction,
   normalizeEndingMs,
   planBazaarEndingWork,
+  planFinalCountdownAlerts,
   purchaseMsgMarkerId,
   PURCHASE_MSG_TTL_MS,
   resolveItemsValueRc,
@@ -125,6 +127,8 @@ function toWatchPrefs(raw: unknown): WatchUserPrefs {
       : Number(data.telegramNotifyMinutes),
     bazaarEndingEnabled: typeEnabled.bazaar_interest_ending !== false,
     telegramEnabled: data.telegramEnabled !== false,
+    // 140ª — OPT-IN explícito (default OFF): só true literal liga o aviso.
+    telegramFinal30: data.telegramFinal30 === true,
     timezoneOffsetMinutes: Number.isFinite(tz) ? tz : DEFAULT_TIMEZONE_OFFSET_MINUTES,
   };
 }
@@ -334,11 +338,60 @@ function isItemsRowCandidate(row: WatchCharacter, nowMs: number): boolean {
   return endMs > nowMs && endMs - nowMs <= MAX_WINDOW_MS;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+}
+
+/**
+ * Aviso "30 segundos antes" (140ª): para cada grupo usuário+horário, o
+ * marcador é reivindicado com create() ANTES da espera (reexecução/instância
+ * paralela perde o claim e desiste — zero duplicatas), a execução dorme até
+ * o instante exato (fim − 35s, calculado do horário REAL do leilão) e envia
+ * o texto fixo. Falha de envio NÃO re-tenta: o aviso é útil só naquele
+ * instante — o marcador registra o desfecho para auditoria.
+ */
+async function commitFinalCountdownPlans(
+  plans: ReturnType<typeof planFinalCountdownAlerts>,
+  botToken: string,
+): Promise<number> {
+  let sent = 0;
+  for (const plan of plans) {
+    const markerRef = firestore.collection(NOTIFY_STATE_COLLECTION).doc(plan.markerId);
+    try {
+      await markerRef.create({
+        kind: "bazaar_final30",
+        userId: plan.uid,
+        auctionEndMs: plan.auctionEndMs,
+        claimedAtMs: Date.now(),
+      });
+    } catch {
+      continue; // já reivindicado por outra execução — dedupe estrutural
+    }
+    await sleep(plan.sendAtMs - Date.now());
+    const result = await sendTelegramMessage({
+      botToken,
+      chatId: plan.chatId,
+      text: FINAL_COUNTDOWN_MESSAGE,
+    });
+    if (result.ok) sent += 1;
+    await markerRef.set(
+      result.ok
+        ? { status: "sent", sentAtMs: Date.now() }
+        : { status: "failed", errorCode: result.errorCode || 0, finishedAtMs: Date.now() },
+      { merge: true },
+    ).catch(() => undefined);
+  }
+  return sent;
+}
+
 export const bazaarEndingWatch = onSchedule(
   {
     schedule: "every 1 minutes",
     timeZone: "America/Sao_Paulo",
     secrets: [TELEGRAM_BOT_TOKEN],
+    // 140ª: o aviso "30s antes" espera DENTRO do tick até T−35s (no pior
+    // caso ~95s de execução) — folga segura sem mudar a cadência.
+    timeoutSeconds: 180,
   },
   async () => {
     const nowMs = Date.now();
@@ -429,6 +482,31 @@ export const bazaarEndingWatch = onSchedule(
       if (chatId) telegramChatIdByUid[snap.id] = chatId;
     });
 
+    // ── Aviso "30 segundos antes" (140ª) — grupos deste tick ────────────────
+    // Candidatos = os MESMOS leilões/uids já carregados (zero leituras
+    // extras). Gate: opt-in telegramFinal30 + canal Telegram ligado +
+    // vínculo ativo. O planejador agrupa por usuário+horário (N leilões no
+    // mesmo fim ⇒ 1 mensagem) e filtra a janela do tick.
+    const countdownCandidates: { uid: string; chatId: string; auctionEndMs: number }[] = [];
+    const pushCountdownCandidate = (uid: string, endMs: number) => {
+      const prefs = prefsByUid[uid];
+      const chatId = telegramChatIdByUid[uid];
+      if (!prefs || !prefs.telegramFinal30 || !prefs.telegramEnabled || !chatId) return;
+      countdownCandidates.push({ uid, chatId, auctionEndMs: endMs });
+    };
+    questCandidates.forEach(character => {
+      const endMs = normalizeEndingMs(character.auctionEndTs);
+      (interestedUidsByAuction[character.id] || []).forEach(uid => pushCountdownCandidate(uid, endMs));
+    });
+    itemsMirrors.forEach(mirror => {
+      mirror.rows.forEach(row => pushCountdownCandidate(mirror.ownerUid, normalizeEndingMs(row.auctionEndTs)));
+    });
+    const countdownPlans = planFinalCountdownAlerts({
+      nowMs: Date.now(),
+      windowMs: 60_000,
+      candidates: countdownCandidates,
+    });
+
     // 3. Marcadores dos canais para os pares candidatos (leitura pontual).
     const markerIds: string[] = [];
     questCandidates.forEach(character => {
@@ -492,7 +570,9 @@ export const bazaarEndingWatch = onSchedule(
 
     const notificationPlans = questsPlan.notificationPlans;
     let telegramPlans = [...questsPlan.telegramPlans, ...itemsTelegramPlans];
-    if (notificationPlans.length === 0 && telegramPlans.length === 0) return;
+    // 140ª: o aviso "30s antes" é independente do alerta de antecedência —
+    // um tick sem planos normais ainda pode ter contagens a disparar.
+    if (notificationPlans.length === 0 && telegramPlans.length === 0 && countdownPlans.length === 0) return;
 
     // 5. "Valor dos Itens" (RC) — ordem exigida (132ª, estendida ao canal de
     //    ITENS na 138ª): 1º o valor PERSONALIZADO e MAIS ATUALIZADO do
@@ -561,7 +641,8 @@ export const bazaarEndingWatch = onSchedule(
     const createdDocs = await commitNotificationPlans(notificationPlans, nowMs);
 
     let sentTelegram = 0;
-    if (telegramPlans.length > 0) {
+    let sentCountdown = 0;
+    if (telegramPlans.length > 0 || countdownPlans.length > 0) {
       const botToken = String(TELEGRAM_BOT_TOKEN.value() || "").trim();
       if (!botToken) {
         // Secret ainda não cadastrado: o canal FCM/doc segue funcionando —
@@ -569,6 +650,11 @@ export const bazaarEndingWatch = onSchedule(
         logger.warn("Bazaar watch: TELEGRAM_BOT_TOKEN vazio — envios de Telegram pulados");
       } else {
         sentTelegram = await commitTelegramPlans(telegramPlans, botToken);
+        // Contagens por último: elas DORMEM até T−35s e não podem atrasar
+        // os alertas normais do tick.
+        if (countdownPlans.length > 0) {
+          sentCountdown = await commitFinalCountdownPlans(countdownPlans, botToken);
+        }
       }
     }
 
@@ -578,6 +664,8 @@ export const bazaarEndingWatch = onSchedule(
       notificationsCreated: createdDocs,
       telegramPlanned: telegramPlans.length,
       telegramSent: sentTelegram,
+      countdownPlanned: countdownPlans.length,
+      countdownSent: sentCountdown,
     });
   },
 );

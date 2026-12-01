@@ -375,9 +375,8 @@ export function buildTelegramEndingMessage(input: TelegramEndingMessageInput): {
   if (isHttpsUrl(input.auctionUrl)) {
     rows.push([{ text: "⚔️ ABRIR PERSONAGEM NO BAZAAR", url: String(input.auctionUrl).trim() }]);
   }
-  if (isHttpsUrl(input.appUrl)) {
-    rows.push([{ text: "📊 Abrir Chernobyl PT", url: String(input.appUrl).trim() }]);
-  }
+  // 140ª: botão "Abrir Chernobyl PT" REMOVIDO a pedido (o campo appUrl segue
+  // aceito na entrada por compatibilidade, mas não gera mais botão).
   // 136ª — "🛒 Comprado" clicável: inicia a importação com UM toque (o
   // "Responder → Comprado" por texto segue aceito). O botão não carrega
   // dado algum: o webhook identifica o leilão pelo marcador tgmsg gravado
@@ -517,6 +516,8 @@ export interface WatchUserPrefs {
   bazaarEndingEnabled: boolean;
   /** `telegramEnabled` (default ON — só vale para quem tem vínculo). */
   telegramEnabled: boolean;
+  /** `telegramFinal30` (140ª) — aviso 30s antes do fim. Default OFF (opt-in). */
+  telegramFinal30: boolean;
   /** `bazaarTimezoneOffsetMinutes` (default -180). */
   timezoneOffsetMinutes: number;
 }
@@ -1087,23 +1088,8 @@ export function parsePaidValueText(text: string): number | null {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/**
- * Resolve a escolha de conta: número da lista (1..N) ou nome digitado
- * (regra do app: não vazio, ≤ 40 chars). null = entrada inválida.
- */
-export function resolveAccountChoice(text: string, accounts: string[]): string | null {
-  const trimmed = String(text || "").trim();
-  if (!trimmed) return null;
-  if (/^\d{1,3}$/.test(trimmed)) {
-    const index = Number(trimmed) - 1;
-    if (index >= 0 && index < (accounts || []).length) return accounts[index];
-    // Número fora da lista: o usuário pode ter contas "numéricas" — só
-    // aceita como nome se não parecer uma escolha de índice inválida.
-    if ((accounts || []).length > 0) return null;
-  }
-  if (trimmed.length > PURCHASE_ACCOUNT_MAX_LENGTH) return null;
-  return trimmed;
-}
+// 140ª: resolveAccountChoice (número/nome digitado) foi REMOVIDA — a conta
+// agora é escolhida exclusivamente pelos botões do prompt.
 
 /** Espelho EXATO do dedupe por nome do app (normalizeBazaarCharacterNameForCompare). */
 export function purchaseNameKey(name: string): string {
@@ -1195,10 +1181,10 @@ export function advancePendingImport(pending: PendingTelegramImport, text: strin
     return { action: "cancelled", reply: purchaseCancelledMessage() };
   }
   if (pending.stage === "account") {
-    const account = resolveAccountChoice(text, pending.accounts);
-    if (!account) return { action: "retry", reply: purchaseAccountRetryMessage(pending.accounts) };
-    const next: PendingTelegramImport = { ...pending, stage: "value", account };
-    return { action: "advance", pending: next, reply: purchaseValueMessage(account) };
+    // 140ª: conta SÓ por botão — qualquer texto (exceto Cancelar, tratado
+    // acima) reorienta aos botões do prompt. O vínculo e-mail↔conta não
+    // muda: as opções continuam vindo da lista pessoal do usuário.
+    return { action: "retry", reply: purchaseAccountButtonsOnlyMessage() };
   }
   if (pending.stage === "value") {
     const value = parsePaidValueText(text);
@@ -1315,26 +1301,37 @@ function purchaseHeader(payload: TelegramPurchasePayload): string {
   return `🛒 <b>Importar compra:</b> ${escapeTelegramHtml(payload.name)}${level} — ${escapeTelegramHtml(payload.server || "—")}`;
 }
 
-export function purchaseAccountsMessage(payload: TelegramPurchasePayload, accounts: string[]): string {
-  const lines = [purchaseHeader(payload), ""];
-  if ((accounts || []).length > 0) {
-    // Botões (136ª) + lista numerada: a resposta DIGITADA (número ou nome)
-    // continua funcionando — compatibilidade com quem prefere texto ou com
-    // clientes sem suporte a botões.
-    lines.push("<b>Conta da compra?</b> Toque em um botão ou responda com o número/nome:");
-    accounts.forEach((account, index) => lines.push(`${index + 1}) ${escapeTelegramHtml(account)}`));
-  } else {
-    lines.push("<b>Conta da compra?</b> Digite o nome da conta (até 40 caracteres):");
-  }
-  lines.push("", "Para desistir, toque em ❌ ou envie <b>Cancelar</b>.");
-  return lines.join("\n");
+// 140ª: a seleção de conta é EXCLUSIVAMENTE por botões — sem lista numerada
+// nem instrução de digitar. A mensagem só orienta o toque; quem digitar
+// nesta etapa recebe purchaseAccountButtonsOnlyMessage (Cancelar por texto
+// continua aceito em qualquer etapa).
+export function purchaseAccountsMessage(payload: TelegramPurchasePayload, _accounts: string[]): string {
+  return [
+    purchaseHeader(payload),
+    "",
+    "<b>Conta da compra?</b> Toque em uma das opções abaixo.",
+    "",
+    "Para desistir, toque em ❌ ou envie <b>Cancelar</b>.",
+  ].join("\n");
+}
+
+/** Sem contas cadastradas: a importação não abre (nada de digitar e-mail). */
+export function purchaseNoAccountsMessage(): string {
+  return [
+    "⚠️ <b>Nenhuma conta disponível para seleção.</b>",
+    "Cadastre o personagem pelo botão \"+\" da coluna Comprado, no Painel Bazaar do app.",
+  ].join("\n");
+}
+
+/** Texto digitado na etapa de conta (exceto Cancelar): reorienta aos botões. */
+export function purchaseAccountButtonsOnlyMessage(): string {
+  return "Toque em um dos botões acima para escolher a conta — ou envie <b>Cancelar</b> para desistir.";
 }
 
 // ── Teclados inline da conversa (136ª) ──────────────────────────────────────
 // Os botões NUNCA carregam dados — só ações do protocolo (ver topo do
-// arquivo). O texto das mensagens segue aceitando as MESMAS respostas
-// digitadas de antes (número/nome da conta, Sim, Cancelar) — compatibilidade
-// total com quem preferir digitar ou com clientes sem botões.
+// arquivo). Desde a 140ª a CONTA é escolhida só por botão; por texto seguem
+// valendo apenas o valor pago (entrada livre), Sim e Cancelar.
 
 /** Rótulo de botão: o Telegram trunca sozinho, mas cortamos defensivamente. */
 function buttonLabel(text: string, max = 48): string {
@@ -1376,12 +1373,6 @@ export function purchaseStageKeyboard(stage: PendingTelegramImport["stage"], acc
   return purchaseValueKeyboard();
 }
 
-export function purchaseAccountRetryMessage(accounts: string[]): string {
-  return (accounts || []).length > 0
-    ? `⚠️ Conta inválida. Responda com um número de 1 a ${accounts.length} ou o nome (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) — ou envie <b>Cancelar</b>.`
-    : `⚠️ Conta inválida. Digite o nome da conta (até ${PURCHASE_ACCOUNT_MAX_LENGTH} caracteres) — ou envie <b>Cancelar</b>.`;
-}
-
 export function purchaseValueMessage(account: string): string {
   return [
     `Conta: <b>${escapeTelegramHtml(account)}</b> ✅`,
@@ -1420,7 +1411,7 @@ export function purchaseConfirmRetryMessage(): string {
 export function purchaseDoneMessage(name: string): string {
   return [
     "✅ <b>Compra registrada.</b>",
-    `<b>${escapeTelegramHtml(name)}</b> entrará na sua lista pessoal automaticamente na próxima vez que o Chernobyl PT estiver aberto — com conta, valor pago, quests e itens, como no botão "+" do Painel Bazaar.`,
+    `<b>${escapeTelegramHtml(name)}</b> está adicionado na sua lista do aplicativo <b>Chernobyl PT</b>.`,
   ].join("\n");
 }
 
@@ -1438,6 +1429,82 @@ export function purchaseSaveFailedMessage(): string {
 
 export function purchaseCancelledMessage(): string {
   return "❌ Importação cancelada. Nada foi registrado.";
+}
+
+// ============================================================================
+// NOTIFICAÇÃO ANTECIPADA "30 SEGUNDOS ANTES" (140ª) — decisão pura.
+// ============================================================================
+// Opt-in por usuário (userNotificationPrefs.telegramFinal30). O watcher
+// (1×/min) planeja no tick os grupos cujo INSTANTE DE ENVIO (fim − 35s) cai
+// na janela do próprio tick e aguarda até o instante exato antes de enviar.
+// AGRUPAMENTO: por usuário + horário de fim — N leilões do mesmo usuário
+// terminando no MESMO horário geram UMA única mensagem.
+// DEDUPE: marcador `bazaar_ending_final30_{fim}_{uid}` reivindicado com
+// create() ANTES da espera — reexecuções/instâncias paralelas perdem o
+// claim e desistem. O prefixo começa com `bazaar_ending_`, então a limpeza
+// por rotação existente (bazaarListCleanup) já o varre sem mudança alguma.
+
+/** Antecedência REAL do envio: 35s antes do fim (mensagem fala em 30s). */
+export const FINAL_COUNTDOWN_LEAD_MS = 35_000;
+/** Texto EXATO exigido. */
+export const FINAL_COUNTDOWN_MESSAGE = "⚠️ Faltam 30 segundos para o Bid! ⚠️";
+/** Tolerância p/ tick atrasado: envia mesmo um pouco após T−35s. */
+export const FINAL_COUNTDOWN_GRACE_MS = 5_000;
+
+export function finalCountdownMarkerId(auctionEndMs: number, uid: string): string {
+  return `bazaar_ending_final30_${Math.floor(Number(auctionEndMs) || 0)}_${String(uid || "").trim()}`;
+}
+
+export interface FinalCountdownCandidate {
+  uid: string;
+  chatId: string;
+  /** Fim do leilão em ms (já normalizado). */
+  auctionEndMs: number;
+}
+
+export interface FinalCountdownPlan {
+  uid: string;
+  chatId: string;
+  auctionEndMs: number;
+  /** Instante ideal do envio (fim − 35s), nunca antes de nowMs. */
+  sendAtMs: number;
+  markerId: string;
+}
+
+/**
+ * Agrupa e filtra os candidatos do tick. Regras:
+ *   • grupo = uid + fim exato (vários leilões no mesmo horário ⇒ 1 plano);
+ *   • entra no tick o grupo cujo envio (fim − 35s) cai em
+ *     [nowMs − graça, nowMs + windowMs) — atraso pequeno ainda envia, e o
+ *     que fica fora pertence a um tick futuro;
+ *   • leilão já encerrado nunca gera plano;
+ *   • saída ordenada pelo instante de envio (as esperas são sequenciais).
+ */
+export function planFinalCountdownAlerts(input: {
+  nowMs: number;
+  windowMs: number;
+  candidates: FinalCountdownCandidate[];
+}): FinalCountdownPlan[] {
+  const groups = new Map<string, FinalCountdownPlan>();
+  (input.candidates || []).forEach(candidate => {
+    const uid = String(candidate.uid || "").trim();
+    const chatId = String(candidate.chatId || "").trim();
+    const endMs = Math.floor(Number(candidate.auctionEndMs) || 0);
+    if (!uid || !chatId || endMs <= input.nowMs) return;
+    const idealSendMs = endMs - FINAL_COUNTDOWN_LEAD_MS;
+    if (idealSendMs < input.nowMs - FINAL_COUNTDOWN_GRACE_MS) return; // tarde demais
+    if (idealSendMs >= input.nowMs + input.windowMs) return;          // tick futuro
+    const markerId = finalCountdownMarkerId(endMs, uid);
+    if (groups.has(markerId)) return; // mesmo usuário + mesmo horário ⇒ 1 mensagem
+    groups.set(markerId, {
+      uid,
+      chatId,
+      auctionEndMs: endMs,
+      sendAtMs: Math.max(idealSendMs, input.nowMs),
+      markerId,
+    });
+  });
+  return Array.from(groups.values()).sort((a, b) => a.sendAtMs - b.sendAtMs);
 }
 
 // ============================================================================

@@ -19,10 +19,12 @@ import {
   clampTelegramNotifyMinutes,
   readTelegramAlertsEnabled,
   readTelegramNotifyMinutes,
+  readTelegramFinal30Enabled,
   unlinkTelegram,
   watchTelegramLink,
   writeTelegramAlertsEnabled,
   writeTelegramNotifyMinutes,
+  writeTelegramFinal30Enabled,
   type TelegramLinkInfo,
 } from "../services/telegramLinkService";
 import { openExternalUrl } from "../utils/openExternal";
@@ -156,12 +158,15 @@ export default function NotificationSettingsModal({
    * Firestore) acontecem SÓ no commit (blur/Enter), nunca por tecla.
    */
   const [telegramMinutesInput, setTelegramMinutesInput] = useState(String(readTelegramNotifyMinutes()));
+  /** "Notificar 30 segundos antes" (140ª) — opt-in, padrão DESLIGADO. */
+  const [telegramFinal30, setTelegramFinal30] = useState(readTelegramFinal30Enabled());
 
   useEffect(() => {
     if (!open) return;
     const uid = currentUser?.uid || "";
     setTelegramEnabled(readTelegramAlertsEnabled());
     setTelegramMinutesInput(String(readTelegramNotifyMinutes()));
+    setTelegramFinal30(readTelegramFinal30Enabled());
     setTelegramError("");
     if (!uid) {
       setTelegramLink(null);
@@ -211,6 +216,12 @@ export default function NotificationSettingsModal({
   function setTelegramAlerts(value: boolean) {
     setTelegramEnabled(value);
     writeTelegramAlertsEnabled(value, currentUser?.uid || "");
+  }
+
+  /** Toggle do aviso "30 segundos antes" (140ª): grava local + espelho. */
+  function setTelegramFinal30Alerts(value: boolean) {
+    setTelegramFinal30(value);
+    writeTelegramFinal30Enabled(value, currentUser?.uid || "");
   }
 
   /** Commit da antecedência do Telegram (blur/Enter): clampa, grava e espelha. */
@@ -478,6 +489,21 @@ export default function NotificationSettingsModal({
                           />
                           min antes
                         </label>
+                      </div>
+                    )}
+                    {telegramEnabled && (
+                      <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.03]">
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-bold text-slate-200">Notificar 30 segundos antes</span>
+                          <p className="text-[10px] leading-snug text-slate-500">
+                            Aviso final de contagem: "Faltam 30 segundos para o Bid!" pouco antes do encerramento dos seus leilões de interesse.
+                          </p>
+                        </div>
+                        <Switch
+                          id="telegram-final30"
+                          checked={telegramFinal30}
+                          onChange={setTelegramFinal30Alerts}
+                        />
                       </div>
                     )}
                   </>

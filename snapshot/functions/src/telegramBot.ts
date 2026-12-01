@@ -22,6 +22,7 @@ import {
   parsePurchaseCallbackData,
   parseTelegramUpdate,
   purchaseAccountsMessage,
+  purchaseNoAccountsMessage,
   purchaseAlreadyImportedMessage,
   purchaseAlreadyInListMessage,
   purchaseExpiredMessage,
@@ -281,6 +282,9 @@ async function resolvePurchaseStart(params: {
   // 3. Lista pessoal: dedupe por nome + contas para a conversa (1 get).
   const facts = await readPersonalListFacts(params.uid, payload.name);
   if (facts.alreadyInList) return { text: purchaseAlreadyInListMessage(payload.name), pending: null };
+  // 140ª: conta é escolhida SÓ por botão — sem contas cadastradas não há
+  // botões possíveis, então a conversa nem abre (nada de pedir digitação).
+  if (facts.accounts.length === 0) return { text: purchaseNoAccountsMessage(), pending: null };
 
   // 4. Conversa nova (substitui qualquer anterior deste chat).
   const pending = beginPendingImport({

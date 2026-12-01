@@ -52,8 +52,10 @@ const roundTrip = value => JSON.parse(JSON.stringify(value));
 /** Conversa completa no lado BOT → entrada da fila como o webhook grava. */
 function entryFromConversation(payloadDoc, { account, valueText, markerDocId }) {
   const payload = core.purchasePayloadFromDoc(payloadDoc);
-  let pending = core.beginPendingImport({ payload, markerDocId, accounts: ["Conta Principal", "Conta PT"], nowMs: NOW });
-  pending = core.advancePendingImport(pending, account).pending;
+  const accounts = ["Conta Principal", "Conta PT"];
+  let pending = core.beginPendingImport({ payload, markerDocId, accounts, nowMs: NOW });
+  // 140ª: conta é escolhida pelo BOTÃO (índice na lista), nunca por texto.
+  pending = core.applyPurchaseCallback(pending, { kind: "account", index: accounts.indexOf(account) }, 0).pending;
   const confirmStage = core.advancePendingImport(pending, valueText).pending;
   const step = core.advancePendingImport(confirmStage, "sim");
   return core.buildImportEntry({ pending: confirmStage, account: step.account, valueRc: step.valueRc, nowMs: NOW });
@@ -66,7 +68,7 @@ console.log("\n— Round-trip categoria QUESTS —");
     origin: "quest", auctionId: "304397", name: "Sir Boss", level: 712,
     vocation: "Royal Paladin", server: "Mystera",
     soulwarCompleted: false, sanguineCompleted: null, cryptCompleted: true, itemsValueRc: 800,
-  }, { account: "1", valueText: "2.500.000", markerDocId: "tgmsg_123_777" });
+  }, { account: "Conta Principal", valueText: "2.500.000", markerDocId: "tgmsg_123_777" });
 
   const parsed = client.parseTelegramImportEntries(roundTrip([entry]));
   check("fila com 1 entrada → 1 parse válido", parsed.length === 1 && parsed[0].data !== null);
@@ -93,12 +95,12 @@ console.log("\n— Round-trip categoria ITENS —");
     origin: "item", auctionId: "558866", name: "Mage Alt", level: 350,
     vocation: "Master Sorcerer", server: "Bellum",
     soulwarCompleted: null, sanguineCompleted: false, cryptCompleted: null, itemsValueRc: 15400,
-  }, { account: "Conta Nova", valueText: "980000", markerDocId: "" });
+  }, { account: "Conta PT", valueText: "980000", markerDocId: "" });
 
   const parsed = client.parseTelegramImportEntries(roundTrip([entry]));
   const data = parsed[0].data;
   check("origem 'item' preservada", data !== null && data.origin === "item");
-  check("conta digitada (fora da lista) preservada", data.account === "Conta Nova");
+  check("conta escolhida pelo botão preservada", data.account === "Conta PT");
   check("valor pago preservado (980000)", data.valorPago === 980000);
   check("RC do canal de itens congelado (15400)", client.telegramImportItemsValueRc(data) === 15400);
   check("requestId sintético do fallback sem marcador", data.requestId === `tgimport_558866_${NOW}`);
@@ -113,7 +115,7 @@ console.log("\n— Corrompidas, vazias e dedupe —");
     origin: "quest", auctionId: "1", name: "Ok Char", level: 100,
     vocation: "Elite Knight", server: "Mystera",
     soulwarCompleted: null, sanguineCompleted: null, cryptCompleted: null, itemsValueRc: null,
-  }, { account: "2", valueText: "5000", markerDocId: "tgmsg_1_1" });
+  }, { account: "Conta PT", valueText: "5000", markerDocId: "tgmsg_1_1" });
   const broken = { requestId: "tg_x", name: "Semi", level: 0, server: "", vocation: "", account: "", valorPago: NaN };
 
   const parsed = client.parseTelegramImportEntries(roundTrip([good, broken, "lixo", null]));
@@ -138,7 +140,8 @@ console.log("\n— Mensagens pós-auditoria —");
   // sucesso promete entrada automática na lista; falha deixa explícito que
   // nada foi gravado e instrui o retry com "Sim".
   const done = core.purchaseDoneMessage("X");
-  check("sucesso promete entrada automática na lista pessoal", done.includes("automaticamente") && done.includes("lista pessoal"));
+  check("sucesso: texto exato da 140ª (registrada + adicionado na lista do app)",
+    done === "✅ <b>Compra registrada.</b>\n<b>X</b> está adicionado na sua lista do aplicativo <b>Chernobyl PT</b>.");
   const fail = core.purchaseSaveFailedMessage();
   check("falha de gravação: explícita (nada gravado) + instrução de retry", fail.includes("nada foi gravado") && fail.includes("Sim"));
 }

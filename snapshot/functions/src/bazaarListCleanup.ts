@@ -40,7 +40,11 @@ const ITEM_VALUES_COLLECTION = "bazaarItemValues";
 /** Teto de entradas por doc de valores (> cache local de 250 do cliente). */
 const ITEM_VALUES_MAX_ENTRIES = 300;
 
-/** Prefixo dos marcadores do watcher de leilões (canal de quests). */
+/**
+ * Prefixo dos marcadores do watcher de leilões (canal de quests). O range
+ * por prefixo também cobre os marcadores do aviso "30 segundos antes"
+ * (140ª: `bazaar_ending_final30_*`) — limpos aqui sem código extra.
+ */
 const BAZAAR_ENDING_MARKER_PREFIX = "bazaar_ending_";
 /** Prefixo dos marcadores do canal de itens (Personagens com Itens, 131ª). */
 const BAZAAR_ITEMS_ENDING_MARKER_PREFIX = "bazaar_items_ending_";

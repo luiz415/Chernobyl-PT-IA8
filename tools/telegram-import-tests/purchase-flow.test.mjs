@@ -87,13 +87,8 @@ console.log("\n— Reconhecedores de texto —");
     core.parsePaidValueText("9007199254740991") === 9007199254740991 && core.parsePaidValueText("9007199254740992") === null);
   check("valor: 'abc', '15k', '-5', vazio rejeitados",
     core.parsePaidValueText("abc") === null && core.parsePaidValueText("15k") === null && core.parsePaidValueText("-5") === null && core.parsePaidValueText("") === null);
-  const accounts = ["Conta Principal", "Conta PT", "Alt"];
-  check("conta: número da lista (2 → 'Conta PT')", core.resolveAccountChoice("2", accounts) === "Conta PT");
-  check("conta: número fora da lista rejeitado", core.resolveAccountChoice("9", accounts) === null);
-  check("conta: nome digitado aceito", core.resolveAccountChoice("Nova Conta", accounts) === "Nova Conta");
-  check("conta: sem lista, número vale como nome", core.resolveAccountChoice("123", []) === "123");
-  check("conta: > 40 caracteres rejeitado (regra do app)", core.resolveAccountChoice("x".repeat(41), accounts) === null);
-  check("conta: vazio rejeitado", core.resolveAccountChoice("   ", accounts) === null);
+  // 140ª: a escolha DIGITADA de conta foi removida — só botões.
+  check("conta digitada: função legada resolveAccountChoice removida", core.resolveAccountChoice === undefined);
 }
 
 // ── 3. Marcador tgmsg + payload congelado ───────────────────────────────────
@@ -135,8 +130,12 @@ const accounts = ["Conta Principal", "Conta PT"];
   let pending = core.beginPendingImport({ payload, markerDocId: "tgmsg_123456_777", accounts, nowMs: NOW });
   check("início: etapa 'account' com TTL de 15 min", pending.stage === "account" && pending.expiresAtMs === NOW + 15 * 60 * 1000);
 
-  let step = core.advancePendingImport(pending, "1");
-  check("conta por número avança para 'value'", step.action === "advance" && step.pending.stage === "value" && step.pending.account === "Conta Principal");
+  // 140ª: conta SÓ por botão — texto nesta etapa reorienta aos botões.
+  const typedAtAccount = core.advancePendingImport(pending, "1");
+  check("texto na etapa de conta = retry orientando os botões",
+    typedAtAccount.action === "retry" && typedAtAccount.reply.includes("botões") && typedAtAccount.reply.includes("Cancelar"));
+  let step = core.applyPurchaseCallback(pending, { kind: "account", index: 0 }, 0);
+  check("conta pelo BOTÃO avança para 'value'", step.action === "advance" && step.pending.stage === "value" && step.pending.account === "Conta Principal");
   pending = step.pending;
 
   step = core.advancePendingImport(pending, "15.000");
@@ -149,7 +148,7 @@ const accounts = ["Conta Principal", "Conta PT"];
 
   // Valor MILIONÁRIO atravessa a conversa inteira sem truncar.
   let big = core.beginPendingImport({ payload, markerDocId: "tgmsg_1_2", accounts, nowMs: NOW });
-  big = core.advancePendingImport(big, "1").pending;
+  big = core.applyPurchaseCallback(big, { kind: "account", index: 0 }, 0).pending;
   const bigStep = core.advancePendingImport(big, "2.500.000");
   check("valor 2.500.000 avança e aparece íntegro no resumo",
     bigStep.action === "advance" && bigStep.pending.valueRc === 2500000 && bigStep.reply.includes("2.500.000"));
@@ -169,11 +168,12 @@ const accounts = ["Conta Principal", "Conta PT"];
   check("entrada sem marcador: requestId sintético", fallbackEntry.requestId === `tgimport_54321_${NOW}`);
 }
 {
-  // Retries: conta inválida, valor inválido, confirmação não reconhecida.
+  // Retries: texto na etapa de conta, valor inválido, confirmação não reconhecida.
   let pending = core.beginPendingImport({ payload, markerDocId: "", accounts, nowMs: NOW });
-  check("conta inválida (número fora da lista) = retry", core.advancePendingImport(pending, "7").action === "retry");
-  pending = core.advancePendingImport(pending, "Conta Nova").pending; // nome digitado
-  check("nome digitado vira a conta escolhida", pending.account === "Conta Nova");
+  check("qualquer texto na etapa de conta = retry (só botões)", core.advancePendingImport(pending, "7").action === "retry");
+  check("nome de conta digitado NÃO avança nem vira conta", core.advancePendingImport(pending, "Conta Nova").action === "retry");
+  check("botão com índice inexistente = stale (não avança)", core.applyPurchaseCallback(pending, { kind: "account", index: 9 }, 0).action === "stale");
+  pending = core.applyPurchaseCallback(pending, { kind: "account", index: 1 }, 0).pending;
   check("valor inválido = retry", core.advancePendingImport(pending, "quinze mil").action === "retry");
   pending = core.advancePendingImport(pending, "0").pending;
   check("'talvez' na confirmação = retry", core.advancePendingImport(pending, "talvez").action === "retry");
@@ -182,7 +182,7 @@ const accounts = ["Conta Principal", "Conta PT"];
   // Cancelamento em TODAS as etapas.
   let p1 = core.beginPendingImport({ payload, markerDocId: "", accounts, nowMs: NOW });
   check("cancelar na etapa conta", core.advancePendingImport(p1, "cancelar").action === "cancelled");
-  let p2 = core.advancePendingImport(p1, "1").pending;
+  let p2 = core.applyPurchaseCallback(p1, { kind: "account", index: 0 }, 0).pending;
   check("cancelar na etapa valor", core.advancePendingImport(p2, "não").action === "cancelled");
   let p3 = core.advancePendingImport(p2, "500").pending;
   check("cancelar na confirmação", core.advancePendingImport(p3, "nao").action === "cancelled");
@@ -206,7 +206,7 @@ console.log("\n— Expiração e releitura do estado —");
   check("estado corrompido tratado como inexistente", corrupt.pending === null && corrupt.expired === false);
 
   // Etapa intermediária sobrevive à releitura (conversa continua de onde parou).
-  const mid = core.advancePendingImport(core.advancePendingImport(pending, "2").pending, "900").pending;
+  const mid = core.advancePendingImport(core.applyPurchaseCallback(pending, { kind: "account", index: 1 }, 0).pending, "900").pending;
   const midAgain = core.readPendingImport(JSON.parse(JSON.stringify(mid)), NOW + 1000).pending;
   check("etapa 'confirm' com conta/valor sobrevive à releitura", midAgain !== null && midAgain.stage === "confirm" && midAgain.account === "Conta PT" && midAgain.valueRc === 900);
 }
@@ -215,9 +215,13 @@ console.log("\n— Expiração e releitura do estado —");
 console.log("\n— Mensagens —");
 {
   const msg = core.purchaseAccountsMessage(payload, accounts);
-  check("pergunta de conta lista as contas numeradas", msg.includes("1) Conta Principal") && msg.includes("2) Conta PT") && msg.includes("Cancelar"));
-  const noAccounts = core.purchaseAccountsMessage(payload, []);
-  check("sem contas cadastradas pede o nome digitado", noAccounts.includes("Digite o nome da conta"));
+  check("pergunta de conta orienta os BOTÕES (sem lista numerada, sem pedir digitação)",
+    msg.includes("Toque em uma das opções") && msg.includes("Cancelar")
+    && !msg.includes("1)") && !msg.includes("Digite") && !msg.toLowerCase().includes("responda com o número"));
+  const noAccounts = core.purchaseNoAccountsMessage();
+  check("sem contas: mensagem curta de indisponibilidade, sem pedir digitação",
+    noAccounts.includes("Nenhuma conta disponível") && !noAccounts.includes("Digite"));
+  check("retry da etapa de conta orienta os botões", core.purchaseAccountButtonsOnlyMessage().includes("botões"));
   const unsafe = core.purchasePayloadFromDoc({ ...payload, name: "<Sir & Boss>", auctionId: "1" });
   check("HTML escapado no nome do personagem", core.purchaseAccountsMessage(unsafe, []).includes("&lt;Sir &amp; Boss&gt;"));
   check("mensagem de duplicado cita o personagem", core.purchaseAlreadyImportedMessage("Sir Boss").includes("Sir Boss"));

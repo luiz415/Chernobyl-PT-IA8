@@ -145,6 +145,32 @@ export function writeTelegramAlertsEnabled(value: boolean, uid?: string): void {
   if (targetUid) void syncNotificationPrefsToCloud(targetUid);
 }
 
+// ── "Notificar 30 segundos antes" (140ª) ────────────────────────────────────
+// Aviso final de contagem: o watcher envia "⚠️ Faltam 30 segundos para o
+// Bid! ⚠️" 35s antes do fim dos leilões de interesse. OPT-IN: padrão
+// DESLIGADO (ausência = false) — só quem ativar recebe. Espelhado em
+// `userNotificationPrefs/{uid}.telegramFinal30`.
+
+export const TELEGRAM_FINAL30_STORAGE_KEY = "notif_telegram_final30";
+
+/** Lê a preferência local (padrão DESLIGADO — ausência = false). */
+export function readTelegramFinal30Enabled(): boolean {
+  try {
+    return localStorage.getItem(TELEGRAM_FINAL30_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** Grava a preferência local e espelha no Firestore (o watcher lê o espelho). */
+export function writeTelegramFinal30Enabled(value: boolean, uid?: string): void {
+  try {
+    localStorage.setItem(TELEGRAM_FINAL30_STORAGE_KEY, value === true ? "true" : "false");
+  } catch {}
+  const targetUid = String(uid || "").trim();
+  if (targetUid) void syncNotificationPrefsToCloud(targetUid);
+}
+
 // ── Antecedência EXCLUSIVA do Telegram (131ª) ────────────────────────────────
 // Intervalo próprio do canal Telegram, INDEPENDENTE da antecedência do Painel
 // Bazaar (`rubinot_bazaar_filters.notifyBeforeMinutes`): alterar um nunca

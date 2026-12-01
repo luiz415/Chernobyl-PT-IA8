@@ -28,6 +28,7 @@ import { readBazarNotifyMinutes, readBazarTimezoneOffsetMinutes } from "../utils
 //     ptReminder30/15/5: boolean,              // janelas do lembrete de PT
 //     telegramEnabled: boolean,                // alertas de leilão no Telegram
 //     telegramNotifyMinutes: 5,                // antecedência EXCLUSIVA (1-60)
+//     telegramFinal30: boolean,                // aviso "30s antes" (opt-in)
 //     updatedAt
 //   }
 //
@@ -51,6 +52,12 @@ export interface CloudNotificationPrefs {
    * `bazaarNotifyMinutes`: alterar uma nunca altera a outra. 1-60, padrão 5.
    */
   telegramNotifyMinutes: number;
+  /**
+   * Aviso de contagem final no Telegram (140ª): "⚠️ Faltam 30 segundos para
+   * o Bid! ⚠️" enviado 35s antes do fim. OPT-IN — padrão DESLIGADO
+   * (ausência = false), ao contrário dos demais toggles.
+   */
+  telegramFinal30: boolean;
 }
 
 function readLegacyToggle(storageKey: string): boolean {
@@ -58,6 +65,15 @@ function readLegacyToggle(storageKey: string): boolean {
     return localStorage.getItem(storageKey) !== "false";
   } catch {
     return true;
+  }
+}
+
+/** Toggle OPT-IN: só "true" literal liga (ausência/erro = desligado). */
+function readOptInToggle(storageKey: string): boolean {
+  try {
+    return localStorage.getItem(storageKey) === "true";
+  } catch {
+    return false;
   }
 }
 
@@ -98,6 +114,9 @@ export function readLocalNotificationPrefs(): CloudNotificationPrefs {
     // não criar import circular entre os dois services.
     telegramEnabled: readLegacyToggle("notif_telegram_enabled"),
     telegramNotifyMinutes: readTelegramNotifyMinutesLocal(),
+    // OPT-IN (ausência = DESLIGADO). Chave de telegramLinkService
+    // (TELEGRAM_FINAL30_STORAGE_KEY) — literal pelo mesmo motivo acima.
+    telegramFinal30: readOptInToggle("notif_telegram_final30"),
   };
 }
 

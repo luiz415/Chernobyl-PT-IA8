@@ -150,8 +150,11 @@ console.log("\n— Notificação de encerramento —");
   const buttons = message.replyMarkup.inline_keyboard.flat();
   check("conteúdo preservado (personagem/servidor/valor/quests)",
     message.text.includes("Test Knight") && message.text.includes("Spectrum") && message.text.includes("21:30"));
-  check("botões de URL preservados", buttons.some(button => button.url && button.url.includes("/bazaar/123456"))
-    && buttons.some(button => button.url === "https://chernobyl-pt.web.app"));
+  // 140ª: o botão "Abrir Chernobyl PT" foi removido das notificações —
+  // o do Bazaar permanece.
+  check("botão do Bazaar preservado; 'Abrir Chernobyl PT' removido",
+    buttons.some(button => button.url && button.url.includes("/bazaar/123456"))
+    && !buttons.some(button => (button.text || "").includes("Chernobyl PT")));
   const buy = buttons.find(button => button.callback_data === "pt1:buy");
   check("botão 🛒 Comprado presente, sem dado embutido", !!buy && buy.text.includes("Comprado") && !buy.url);
   // Sem URL https válida, o Comprado continua presente (marcador identifica).
@@ -209,12 +212,12 @@ console.log("\n— applyPurchaseCallback —");
 // ── 6. Equivalência clique × texto ──────────────────────────────────────────
 console.log("\n— Equivalência clique × texto —");
 {
-  // Mesma conversa avançada pelos dois caminhos produz o MESMO estado.
+  // 140ª: conta SÓ por clique — texto na etapa de conta sempre reorienta.
   const base = freshPending("account", { promptMessageId: 90 });
   const byClick = core.applyPurchaseCallback(base, { kind: "account", index: 0 }, 90);
   const byText = core.advancePendingImport(base, "1");
-  check("conta por clique == conta por texto",
-    byClick.pending.account === byText.pending.account && byClick.pending.stage === byText.pending.stage);
+  check("conta avança SÓ por clique (texto = retry)",
+    byClick.action === "advance" && byClick.pending.account === "Conta Principal" && byText.action === "retry");
 
   const confirmState = freshPending("confirm", { promptMessageId: 91, account: "Conta Principal", valueRc: 777 });
   const clickConfirm = core.applyPurchaseCallback(confirmState, { kind: "confirm" }, 91);
@@ -233,9 +236,10 @@ console.log("\n— Equivalência clique × texto —");
   const legacy = core.readPendingImport({ ...freshPending("value"), promptMessageId: undefined }, 1_100_000);
   check("estado da versão anterior (sem campo) ⇒ 0 (tolerante)", legacy.pending?.promptMessageId === 0);
 
-  // Mensagem de contas mantém a lista numerada (alternativa digitada).
+  // 140ª: prompt de contas orienta SÓ os botões — nada de lista numerada.
   const msg = core.purchaseAccountsMessage(PAYLOAD, ["Conta Principal", "Conta PT"]);
-  check("prompt de contas: botões + lista numerada p/ texto", msg.includes("1) Conta Principal") && msg.includes("2) Conta PT"));
+  check("prompt de contas: só botões (sem lista numerada/digitação)",
+    msg.includes("Toque em uma das opções") && !msg.includes("1)") && !msg.includes("Digite"));
 }
 
 // ── Resultado ───────────────────────────────────────────────────────────────
