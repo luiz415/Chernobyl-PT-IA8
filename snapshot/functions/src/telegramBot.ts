@@ -618,6 +618,7 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
       level: character.level,
       vocation: character.vocation,
       server: character.server,
+      url: character.url,
       auctionEndMs: normalizeEndingMs(character.auctionEndTs),
       itemsValueRc: questValueByAuction.get(character.id) ?? null,
       questStates: {
@@ -640,6 +641,7 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
       level: row.level,
       vocation: row.vocation,
       server: row.server,
+      url: row.url,
       auctionEndMs: normalizeEndingMs(row.auctionEndTs),
       itemsValueRc: rowRc,
       questStates: {

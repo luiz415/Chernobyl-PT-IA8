@@ -1460,6 +1460,21 @@ export interface BidsEntry {
   /** RC do PRÓPRIO usuário (personalizado → fallback) — null = "—". */
   itemsValueRc: number | null;
   questStates: QuestStates;
+  /** Link do leilão no Bazaar (139ª) — o nome vira âncora quando válido. */
+  url?: string;
+}
+
+/**
+ * URL do leilão para a lista do /bids (139ª): usa a URL embutida na fonte
+ * (lista oficial/espelho — a MESMA do botão das notificações); sem URL
+ * válida, reconstrói pelo ID numérico no padrão oficial do Bazaar. "" = sem
+ * link (nome fica texto puro — nunca inventa destino).
+ */
+export function bidsAuctionUrl(entry: { auctionId: string; url?: string }): string {
+  const url = String(entry.url || "").trim();
+  if (/^https:\/\//i.test(url)) return url;
+  const id = String(entry.auctionId || "").trim();
+  return /^\d+$/.test(id) ? `https://rubinot.com.br/bazaar/${id}` : "";
 }
 
 /** Vocação resumida (EK/RP/ED/MS…); desconhecida = texto original. */
@@ -1518,8 +1533,14 @@ export function buildBidsMessages(entries: BidsEntry[], offsetMinutes: number, n
   const blocks = alive.map((entry, index) => {
     const showId = (nameCounts.get(purchaseNameKey(entry.name)) || 0) > 1 && entry.auctionId;
     const level = Number.isFinite(entry.level) && entry.level > 0 ? entry.level : "—";
+    // 139ª — nome como LINK para o leilão exato (ID específico, não busca
+    // por nome). O atributo href dispensa escape de URL além das aspas; a
+    // prévia de link já é desativada no envio (link_preview_options).
+    const auctionUrl = bidsAuctionUrl(entry);
+    const nameLabel = escapeTelegramHtml(entry.name || "—");
+    const nameHtml = auctionUrl ? `<a href="${auctionUrl}">${nameLabel}</a>` : nameLabel;
     return [
-      `<b>${index + 1}. ${escapeTelegramHtml(entry.name || "—")}</b>${showId ? ` <i>(ID ${escapeTelegramHtml(entry.auctionId)})</i>` : ""}`,
+      `<b>${index + 1}. ${nameHtml}</b>${showId ? ` <i>(ID ${escapeTelegramHtml(entry.auctionId)})</i>` : ""}`,
       `🌍 ${escapeTelegramHtml(entry.server || "—")} · Lv ${level} · ${escapeTelegramHtml(abbreviateVocation(entry.vocation))}`,
       `⏰ <b>Encerra: ${formatEndingDayMonth(entry.auctionEndMs, offsetMinutes)} às ${formatEndingHourMinute(entry.auctionEndMs, offsetMinutes)}</b>`,
       `💰 Itens: ${escapeTelegramHtml(formatRcLabel(entry.itemsValueRc))}`,

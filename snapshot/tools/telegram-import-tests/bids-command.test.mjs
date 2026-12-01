@@ -93,7 +93,8 @@ console.log("\n— buildBidsMessages —");
   const posBravo = sortedMsg.indexOf("Bravo");
   const posCharlie = sortedMsg.indexOf("Charlie");
   check("ordem cronológica (mais cedo primeiro)", posAlpha < posBravo && posBravo < posCharlie);
-  check("numeração 1./2./3. segue a ordem", sortedMsg.indexOf("1. Alpha") >= 0 && sortedMsg.indexOf("2. Bravo") >= 0 && sortedMsg.indexOf("3. Charlie") >= 0);
+  const sortedPlain = sortedMsg.replace(/<[^>]+>/g, ""); // 139ª: nomes agora são âncoras
+  check("numeração 1./2./3. segue a ordem", sortedPlain.indexOf("1. Alpha") >= 0 && sortedPlain.indexOf("2. Bravo") >= 0 && sortedPlain.indexOf("3. Charlie") >= 0);
   check("cabeçalho informa o total", sortedMsg.includes("3 leilões acompanhados"));
 
   // Encerrado/removido: nunca aparece.
@@ -119,7 +120,7 @@ console.log("\n— buildBidsMessages —");
 
   // Formatação do bloco.
   const [block] = core.buildBidsMessages([entry()], TZ_BRT, NOW);
-  check("nome em negrito", block.includes("<b>1. Test Knight</b>"));
+  check("nome em negrito (com âncora do leilão — 139ª)", block.includes("<b>1. <a href=") && block.includes("Test Knight</a></b>"));
   check("servidor · level · vocação resumida", block.includes("Infernum · Lv 800 · EK"));
   check("encerramento em destaque com data e hora no fuso", block.includes("<b>Encerra: 30/11 às 18:00</b>"));
   check("valor em RC formato pt-BR", block.includes("Itens: 125.000 RC"));
@@ -130,6 +131,29 @@ console.log("\n— buildBidsMessages —");
   // HTML escapado em dados vindos do site.
   const [escaped] = core.buildBidsMessages([entry({ name: "A<b>&X", server: "S<i>" })], TZ_BRT, NOW);
   check("nome/servidor escapados", escaped.includes("A&lt;b&gt;&amp;X") && escaped.includes("S&lt;i&gt;"));
+
+  // 139ª — link direto para o leilão exato, junto ao nome.
+  const [linked] = core.buildBidsMessages([entry({ url: "https://rubinot.com.br/bazaar/100" })], TZ_BRT, NOW);
+  check("nome vira âncora para a URL do leilão",
+    linked.includes('<b>1. <a href="https://rubinot.com.br/bazaar/100">Test Knight</a></b>'));
+  const [rebuilt] = core.buildBidsMessages([entry({ url: "" })], TZ_BRT, NOW);
+  check("sem URL embutida: link reconstruído pelo ID exato",
+    rebuilt.includes('<a href="https://rubinot.com.br/bazaar/100">Test Knight</a>'));
+  const [noLink] = core.buildBidsMessages([entry({ url: "", auctionId: "abc" })], TZ_BRT, NOW);
+  check("sem URL e ID não numérico: nome em texto puro (nunca inventa destino)",
+    !noLink.includes("<a href") && noLink.includes("<b>1. Test Knight</b>"));
+  const [httpOnly] = core.buildBidsMessages([entry({ url: "http://inseguro.com/x" })], TZ_BRT, NOW);
+  check("URL não-https ignorada (cai no ID)", httpOnly.includes('href="https://rubinot.com.br/bazaar/100"'));
+  const twoDiff = [
+    entry({ auctionId: "111", name: "Same Char", url: "", auctionEndMs: NOW + 3600_000 }),
+    entry({ auctionId: "222", name: "Same Char", url: "", auctionEndMs: NOW + 7200_000 }),
+  ];
+  const [diffLinks] = core.buildBidsMessages(twoDiff, TZ_BRT, NOW);
+  check("IDs distintos do mesmo nome ⇒ links distintos (leilão exato)",
+    diffLinks.includes("/bazaar/111") && diffLinks.includes("/bazaar/222"));
+  check("nome escapado DENTRO da âncora",
+    core.buildBidsMessages([entry({ name: "A<b>&X", url: "https://rubinot.com.br/bazaar/100" })], TZ_BRT, NOW)[0]
+      .includes('<a href="https://rubinot.com.br/bazaar/100">A&lt;b&gt;&amp;X</a>'));
 }
 
 // ── 4. Paginação ────────────────────────────────────────────────────────────
@@ -146,8 +170,9 @@ console.log("\n— Paginação —");
   const joined = messages.join("\n");
   const missing = many.filter(item => !joined.includes(item.name));
   check("NENHUM personagem perdido entre as partes", missing.length === 0, missing.map(item => item.name).join("|"));
+  const joinedPlain = joined.replace(/<[^>]+>/g, ""); // âncoras fora (139ª)
   check("numeração contínua entre as partes (1..60)",
-    Array.from({ length: 60 }, (_, index) => joined.includes(`${index + 1}. Personagem Numero`)).every(Boolean));
+    Array.from({ length: 60 }, (_, index) => joinedPlain.includes(`${index + 1}. Personagem Numero`)).every(Boolean));
   check("continuações têm cabeçalho próprio", messages.slice(1).every(message => message.includes("(continuação)")));
 }
 
