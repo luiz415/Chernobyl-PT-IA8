@@ -5,10 +5,16 @@ import { onRequest } from "firebase-functions/v2/https";
 import {
   advancePendingImport,
   applyPurchaseCallback,
+  bazaarCharacterValueKey,
   beginPendingImport,
+  bidsLinkRequiredMessage,
+  buildBidsMessages,
   buildImportEntry,
   checkLinkCodeDoc,
+  DEFAULT_TIMEZONE_OFFSET_MINUTES,
   extractAuctionIdFromUrls,
+  hasRelevantLootCore,
+  interestedUidsFromByAuction,
   isLinkCodeFormatValid,
   isPurchaseTriggerText,
   linkInvalidMessage,
@@ -28,9 +34,15 @@ import {
   purchaseSaveFailedMessage,
   purchaseStageKeyboard,
   readPendingImport,
+  resolveItemsValueRc,
+  sanitizeServerCoinRates,
+  serverCoinRateOf,
+  normalizeEndingMs,
   startWithoutCodeMessage,
   stopDoneMessage,
+  toWatchCharacter,
   unknownCommandMessage,
+  type BidsEntry,
   type ParsedTelegramCommand,
   type PendingTelegramImport,
   type TelegramInlineKeyboard,
@@ -475,6 +487,150 @@ async function handlePurchaseCallback(command: ParsedTelegramCommand, nowMs: num
   }
 }
 
+// ============================================================================
+// COMANDO /bids (137ª) — leilões com "Tenho Interesse" do usuário vinculado.
+// ============================================================================
+// FONTES = as MESMAS do watcher de notificações (nenhuma estrutura nova):
+//   • quests: agregado `bazaarInterests/current` (byAuction × uid, com casa-
+//     mento de versão) cruzado com `bazaar/current` — interesses removidos e
+//     leilões fora da lista somem naturalmente (mesmas regras de rotação);
+//   • itens (Boss): espelho `bazaarItemsWatch/{uid}` — SÓ o doc do próprio
+//     usuário (keyed por uid; impossível ler o de outro trocando parâmetro,
+//     o uid vem do vínculo autenticado, nunca do comando);
+//   • Valor dos Itens: `bazaarItemValues/{uid}` (personalizado do PRÓPRIO
+//     usuário, entrada por identidade nome|servidor) → fallback com o total
+//     CALCULADO embutido na lista × cotação global — ordem idêntica à das
+//     notificações (resolveItemsValueRc).
+// CUSTO: 4 leituras pontuais fixas + 2 condicionais (valores/cotações, só
+// com candidatos de quests) — por EXECUÇÃO HUMANA do comando; zero
+// listeners, zero gravações, zero consultas ao site oficial.
+
+async function handleBidsCommand(chatId: string, uid: string, nowMs: number, botToken: string): Promise<void> {
+  const [interestsSnap, bazaarSnap, itemsWatchSnap, prefsSnap] = await Promise.all([
+    firestore.collection("bazaarInterests").doc("current").get(),
+    firestore.collection("bazaar").doc("current").get(),
+    firestore.collection("bazaarItemsWatch").doc(uid).get(),
+    firestore.collection("userNotificationPrefs").doc(uid).get(),
+  ]);
+
+  const asRec = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+  // Fuso do usuário — o MESMO espelho usado nas notificações.
+  const prefsData = asRec(prefsSnap.exists ? prefsSnap.data() : undefined);
+  const tzRaw = Number(prefsData.bazaarTimezoneOffsetMinutes);
+  const offsetMinutes = Number.isFinite(tzRaw) ? tzRaw : DEFAULT_TIMEZONE_OFFSET_MINUTES;
+
+  // ── Origem QUESTS: interesses do uid × lista oficial (versões casadas) ──
+  const interestsData = asRec(interestsSnap.exists ? interestsSnap.data() : undefined);
+  const bazaarData = asRec(bazaarSnap.exists ? bazaarSnap.data() : undefined);
+  const listVersion = String(bazaarData.version || "");
+  const interestsVersion = String(interestsData.bazaarVersion || "");
+  const versionsMatch = bazaarSnap.exists && !!listVersion && listVersion === interestsVersion;
+  const myAuctionIds = new Set<string>();
+  if (versionsMatch) {
+    const byAuction = interestedUidsFromByAuction(interestsData.byAuction);
+    Object.entries(byAuction).forEach(([auctionId, uids]) => {
+      if (uids.includes(uid)) myAuctionIds.add(auctionId);
+    });
+  }
+  const questCharacters = myAuctionIds.size > 0 && Array.isArray(bazaarData.characters)
+    ? (bazaarData.characters as unknown[]).map(toWatchCharacter)
+      .filter(character => character.id && myAuctionIds.has(character.id)
+        && normalizeEndingMs(character.auctionEndTs) > nowMs)
+    : [];
+
+  // ── Origem ITENS: espelho do próprio uid (RC já resolvido por linha) ────
+  const itemsRows = (Array.isArray(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined).rows)
+    ? (asRec(itemsWatchSnap.data()).rows as unknown[])
+    : [])
+    .map(toWatchCharacter)
+    .filter(row => row.id && normalizeEndingMs(row.auctionEndTs) > nowMs);
+
+  // ── Valor dos Itens dos candidatos de QUESTS (leituras condicionais) ────
+  const questValueByAuction = new Map<string, number | null>();
+  if (questCharacters.length > 0) {
+    const [valuesSnap, settingsSnap] = await Promise.all([
+      firestore.collection("bazaarItemValues").doc(uid).get(),
+      firestore.collection("appSettings").doc("global").get(),
+    ]);
+    const values = asRec(asRec(valuesSnap.exists ? valuesSnap.data() : undefined).values);
+    const coinRates = sanitizeServerCoinRates(
+      settingsSnap.exists ? asRec(settingsSnap.data()).serverCoinRates : undefined,
+    );
+    questCharacters.forEach(character => {
+      const identityKey = bazaarCharacterValueKey(character.name, character.server);
+      const rawEntry = (identityKey && values[identityKey]) || values[character.id];
+      const personalized = rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
+        ? (rawEntry as { kk?: unknown; rc?: unknown })
+        : null;
+      const fallbackTotalKk = typeof character.itemsTotalKk === "number"
+        && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
+        ? character.itemsTotalKk
+        : null;
+      questValueByAuction.set(character.id, resolveItemsValueRc({
+        personalized,
+        fallbackTotalKk,
+        coinRate: serverCoinRateOf(coinRates, character.server),
+      }));
+    });
+  }
+
+  // ── Consolidação: dedupe por ID DE LEILÃO (quests + itens) ──────────────
+  // O mesmo leilão marcado nas duas guias aparece UMA vez; RC nulo de uma
+  // origem é completado pela outra. IDs distintos do mesmo personagem são
+  // entradas distintas (o construtor exibe o ID nesses casos).
+  const byAuctionId = new Map<string, BidsEntry>();
+  questCharacters.forEach(character => {
+    byAuctionId.set(character.id, {
+      auctionId: character.id,
+      name: character.name,
+      level: character.level,
+      vocation: character.vocation,
+      server: character.server,
+      auctionEndMs: normalizeEndingMs(character.auctionEndTs),
+      itemsValueRc: questValueByAuction.get(character.id) ?? null,
+      questStates: {
+        soulwar: character.soulwarCompleted,
+        sanguine: character.sanguineCompleted,
+        crypt: character.cryptCompleted,
+      },
+    });
+  });
+  itemsRows.forEach(row => {
+    const existing = byAuctionId.get(row.id);
+    const rowRc = typeof row.itemsValueRc === "number" && Number.isFinite(row.itemsValueRc) ? row.itemsValueRc : null;
+    if (existing) {
+      if (existing.itemsValueRc === null && rowRc !== null) existing.itemsValueRc = rowRc;
+      return;
+    }
+    byAuctionId.set(row.id, {
+      auctionId: row.id,
+      name: row.name,
+      level: row.level,
+      vocation: row.vocation,
+      server: row.server,
+      auctionEndMs: normalizeEndingMs(row.auctionEndTs),
+      itemsValueRc: rowRc,
+      questStates: {
+        soulwar: row.soulwarCompleted,
+        sanguine: row.sanguineCompleted,
+        crypt: row.cryptCompleted,
+      },
+    });
+  });
+
+  // ── Montagem (ordenada/paginada no núcleo puro) e envio sequencial ──────
+  const messages = buildBidsMessages(Array.from(byAuctionId.values()), offsetMinutes, nowMs);
+  for (const text of messages) {
+    const result = await sendTelegramMessage({ botToken, chatId, text });
+    if (!result.ok) {
+      logger.warn("Telegram: falha ao enviar parte do /bids", { errorCode: result.errorCode || 0 });
+      break; // não insistir num chat com erro — o usuário pode repetir o comando
+    }
+  }
+}
+
 /** Desfaz TODOS os vínculos deste chat (normalmente 0 ou 1). */
 async function unlinkByChatId(chatId: string): Promise<number> {
   const snap = await firestore
@@ -547,6 +703,14 @@ export const telegramWebhook = onRequest(
         const removed = await unlinkByChatId(command.chatId);
         if (removed > 0) logger.info("Telegram: vínculo desfeito via /stop", { removed });
         await reply(stopDoneMessage(removed));
+      } else if (command.kind === "bids") {
+        // ── /bids (137ª): lista dos interesses do PRÓPRIO usuário ──────────
+        const link = await findLinkByChatId(command.chatId);
+        if (!link) {
+          await reply(bidsLinkRequiredMessage());
+        } else {
+          await handleBidsCommand(command.chatId, link.uid, nowMs, botToken);
+        }
       } else if (command.kind === "callback") {
         // ── CLIQUE EM BOTÃO (136ª): fluxo completo em handlePurchaseCallback,
         // que SEMPRE responde o callback (botão nunca fica carregando).

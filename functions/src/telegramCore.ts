@@ -64,6 +64,14 @@ export function formatEndingHourMinute(auctionEndMs: number, offsetMinutes: numb
   return `${hh}:${mm}`;
 }
 
+/** "30/11" no fuso do usuário — par do formatEndingHourMinute (137ª). */
+export function formatEndingDayMonth(auctionEndMs: number, offsetMinutes: number): string {
+  const shifted = new Date(auctionEndMs + offsetMinutes * 60 * 1000);
+  const dd = String(shifted.getUTCDate()).padStart(2, "0");
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}`;
+}
+
 // ── Ids determinísticos (idempotência entre canais e execuções) ─────────────
 
 /**
@@ -409,6 +417,94 @@ export interface WatchCharacter {
   itemsMatchesCount?: number;
 }
 
+// ── Conversores compartilhados (promovidos do watcher na 137ª) ──────────────
+// Fonte ÚNICA de interpretação dos docs `bazaar/current`, `bazaarInterests/
+// current`, `bazaarItemsWatch/{uid}` e das cotações globais — usados pelo
+// watcher de notificações E pelo comando /bids (mesmas regras, zero
+// duplicação).
+
+/** true/false/null preservados; qualquer outra coisa → undefined ("—"). */
+export function toQuestState(value: unknown): QuestState {
+  if (value === true || value === false || value === null) return value;
+  return undefined;
+}
+
+export function toWatchCharacter(raw: unknown): WatchCharacter {
+  const data = asRecord(raw);
+  return {
+    id: String(data.id || "").trim(),
+    name: String(data.name || ""),
+    level: Number(data.level || 0),
+    vocation: String(data.vocation || ""),
+    server: String(data.server || ""),
+    auctionEndTs: data.auctionEndTs === null || data.auctionEndTs === undefined
+      ? null
+      : Number(data.auctionEndTs),
+    url: String(data.url || ""),
+    soulwarCompleted: toQuestState(data.soulwarCompleted),
+    sanguineCompleted: toQuestState(data.sanguineCompleted),
+    cryptCompleted: toQuestState(data.cryptCompleted),
+    itemsValueRc: typeof data.itemsValueRc === "number" && Number.isFinite(data.itemsValueRc)
+      ? Number(data.itemsValueRc)
+      : null,
+    // Campos de itens EMBUTIDOS pela publicação (fallback do Valor dos
+    // Itens). Ausência ≠ zero: sem itemsTotalKk numérico não há fallback.
+    itemsTotalKk: typeof data.itemsTotalKk === "number" && Number.isFinite(data.itemsTotalKk)
+      ? Number(data.itemsTotalKk)
+      : null,
+    itemsGoldKk: Number(data.itemsGoldKk || 0),
+    itemsMatchesCount: Array.isArray(data.itemsMatches) ? (data.itemsMatches as unknown[]).length : 0,
+  };
+}
+
+/**
+ * `byAuction[auctionId]` → uid[]. Aceita o formato atual (map keyed por uid)
+ * e o legado (array de { uid, ... }) — mesma tolerância do frontend.
+ */
+export function interestedUidsFromByAuction(byAuction: unknown): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  Object.entries(asRecord(byAuction)).forEach(([auctionId, rawEntries]) => {
+    const id = String(auctionId || "").trim();
+    if (!id) return;
+    const uids = new Set<string>();
+    if (Array.isArray(rawEntries)) {
+      rawEntries.forEach(entry => {
+        const uid = String(asRecord(entry).uid || "").trim();
+        if (uid) uids.add(uid);
+      });
+    } else {
+      Object.keys(asRecord(rawEntries)).forEach(uid => {
+        const key = String(uid || "").trim();
+        if (key) uids.add(key);
+      });
+    }
+    if (uids.size > 0) result[id] = Array.from(uids);
+  });
+  return result;
+}
+
+/**
+ * Cotações GLOBAIS por servidor (appSettings/global.serverCoinRates) — a
+ * MESMA fonte da coluna RC do painel. Espelho de sanitizeCoinRates +
+ * getServerCoinRate do frontend: só pares chave→número finito > 0 valem; a
+ * chave é o nome do servidor normalizado em minúsculas (serverKey).
+ */
+export function sanitizeServerCoinRates(raw: unknown): Record<string, number> {
+  const clean: Record<string, number> = {};
+  Object.entries(asRecord(raw)).forEach(([key, value]) => {
+    const rate = Number(value);
+    const normalized = String(key || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (normalized && Number.isFinite(rate) && rate > 0) clean[normalized] = rate;
+  });
+  return clean;
+}
+
+export function serverCoinRateOf(rates: Record<string, number>, server: string): number {
+  const key = String(server || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const rate = key ? rates[key] : undefined;
+  return Number.isFinite(rate) && (rate as number) > 0 ? (rate as number) : 0;
+}
+
 export interface WatchUserPrefs {
   /** `bazaarNotifyMinutes` espelhado (null/undefined = nunca sincronizado). */
   notifyMinutes: number | null | undefined;
@@ -649,7 +745,7 @@ export function planBazaarEndingWork(input: PlanBazaarEndingInput): PlanBazaarEn
 // ── Webhook: parsing do update e validação do código de vinculação ─────────
 
 export interface ParsedTelegramCommand {
-  kind: "start" | "stop" | "other" | "callback" | "none";
+  kind: "start" | "stop" | "bids" | "other" | "callback" | "none";
   chatId: string;
   startPayload: string;
   username: string;
@@ -779,6 +875,8 @@ export function parseTelegramUpdate(update: unknown): ParsedTelegramCommand {
   const startMatch = text.match(/^\/start(?:@\w+)?(?:\s+(\S+))?\s*$/i);
   if (startMatch) return { ...base, kind: "start", startPayload: String(startMatch[1] || "") };
   if (/^\/stop(?:@\w+)?\s*$/i.test(text)) return { ...base, kind: "stop" };
+  // /bids (137ª): lista dos leilões com "Tenho Interesse" do usuário.
+  if (/^\/bids(?:@\w+)?\s*$/i.test(text)) return { ...base, kind: "bids" };
   return { ...base, kind: "other" };
 }
 
@@ -1343,6 +1441,107 @@ export function purchaseSaveFailedMessage(): string {
 
 export function purchaseCancelledMessage(): string {
   return "❌ Importação cancelada. Nada foi registrado.";
+}
+
+// ============================================================================
+// COMANDO /bids (137ª) — lista dos leilões com "Tenho Interesse" do usuário.
+// ============================================================================
+// Decisão/formatção puras; o webhook só lê os docs (os MESMOS do watcher:
+// agregado de interesses × lista oficial × espelho de itens × valores do
+// próprio usuário × cotações globais) e envia o resultado.
+
+/** Limite real do sendMessage é 4096 chars; folga para nunca estourar. */
+export const BIDS_MESSAGE_CHAR_LIMIT = 3800;
+
+export interface BidsEntry {
+  auctionId: string;
+  name: string;
+  level: number;
+  vocation: string;
+  server: string;
+  auctionEndMs: number;
+  /** RC do PRÓPRIO usuário (personalizado → fallback) — null = "—". */
+  itemsValueRc: number | null;
+  questStates: QuestStates;
+}
+
+/** Vocação resumida (EK/RP/ED/MS…); desconhecida = texto original. */
+export function abbreviateVocation(vocation: string): string {
+  const key = String(vocation || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const map: Record<string, string> = {
+    "elite knight": "EK", "knight": "EK",
+    "royal paladin": "RP", "paladin": "RP",
+    "elder druid": "ED", "druid": "ED",
+    "master sorcerer": "MS", "sorcerer": "MS",
+    "exalted monk": "EM", "monk": "EM",
+  };
+  return map[key] || String(vocation || "").trim() || "—";
+}
+
+export function bidsEmptyMessage(): string {
+  return [
+    "📋 <b>Seus próximos Bids</b>",
+    "",
+    "Você não tem nenhum leilão com <b>Tenho Interesse</b> no momento.",
+    "Marque personagens no Painel Bazaar do Chernobyl PT e consulte aqui com /bids.",
+  ].join("\n");
+}
+
+export function bidsLinkRequiredMessage(): string {
+  return "⚠️ Este chat não está vinculado a nenhuma conta do Chernobyl PT. Vincule pelo app (Configurações de Notificação → Telegram) e tente /bids novamente.";
+}
+
+/**
+ * Monta a(s) mensagem(ns) do /bids:
+ *   • ordena pelo ENCERRAMENTO (mais cedo primeiro) — objetivo principal;
+ *   • leilões já encerrados ficam de fora (nunca exibir histórico);
+ *   • bloco compacto por personagem com o horário em DESTAQUE;
+ *   • o ID do Bazaar aparece SÓ quando o mesmo nome tem mais de um leilão
+ *     na lista (identificação sem poluir o layout);
+ *   • divide em várias mensagens respeitando o limite do Telegram, sem
+ *     perder personagens (numeração contínua entre as partes).
+ */
+export function buildBidsMessages(entries: BidsEntry[], offsetMinutes: number, nowMs: number): string[] {
+  const alive = (entries || [])
+    .filter(entry => entry && entry.auctionEndMs > nowMs)
+    .sort((a, b) => a.auctionEndMs - b.auctionEndMs);
+  if (alive.length === 0) return [bidsEmptyMessage()];
+
+  // Nomes repetidos (MESMO personagem em leilões diferentes/IDs distintos):
+  // só nesses casos o ID entra no bloco.
+  const nameCounts = new Map<string, number>();
+  alive.forEach(entry => {
+    const key = purchaseNameKey(entry.name);
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  });
+
+  const blocks = alive.map((entry, index) => {
+    const showId = (nameCounts.get(purchaseNameKey(entry.name)) || 0) > 1 && entry.auctionId;
+    const level = Number.isFinite(entry.level) && entry.level > 0 ? entry.level : "—";
+    return [
+      `<b>${index + 1}. ${escapeTelegramHtml(entry.name || "—")}</b>${showId ? ` <i>(ID ${escapeTelegramHtml(entry.auctionId)})</i>` : ""}`,
+      `🌍 ${escapeTelegramHtml(entry.server || "—")} · Lv ${level} · ${escapeTelegramHtml(abbreviateVocation(entry.vocation))}`,
+      `⏰ <b>Encerra: ${formatEndingDayMonth(entry.auctionEndMs, offsetMinutes)} às ${formatEndingHourMinute(entry.auctionEndMs, offsetMinutes)}</b>`,
+      `💰 Itens: ${escapeTelegramHtml(formatRcLabel(entry.itemsValueRc))}`,
+      `📜 ${formatQuestStatesLine(entry.questStates)}`,
+    ].join("\n");
+  });
+
+  const firstHeader = `📋 <b>Seus próximos Bids</b> — ${alive.length} ${alive.length === 1 ? "leilão acompanhado" : "leilões acompanhados"}`;
+  const nextHeader = "📋 <b>Seus próximos Bids</b> (continuação)";
+  const messages: string[] = [];
+  let current = firstHeader;
+  blocks.forEach(block => {
+    const candidate = `${current}\n\n${block}`;
+    if (candidate.length > BIDS_MESSAGE_CHAR_LIMIT && current.length > nextHeader.length) {
+      messages.push(current);
+      current = `${nextHeader}\n\n${block}`;
+    } else {
+      current = candidate;
+    }
+  });
+  messages.push(current);
+  return messages;
 }
 
 export function purchaseExpiredMessage(): string {

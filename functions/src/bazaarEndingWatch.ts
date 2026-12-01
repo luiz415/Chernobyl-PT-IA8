@@ -11,16 +11,19 @@ import {
   buildTelegramEndingMessage,
   endingDocMarkerId,
   hasRelevantLootCore,
+  interestedUidsFromByAuction,
   normalizeEndingMs,
   planBazaarEndingWork,
   purchaseMsgMarkerId,
   PURCHASE_MSG_TTL_MS,
   resolveItemsValueRc,
+  sanitizeServerCoinRates,
+  serverCoinRateOf,
   telegramMarkerBlocksSend,
   telegramMarkerId,
+  toWatchCharacter,
   type EndingNotificationPlan,
   type EndingTelegramPlan,
-  type QuestState,
   type TelegramMarkerState,
   type WatchCharacter,
   type WatchUserPrefs,
@@ -102,87 +105,9 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/**
- * `byAuction[auctionId]` → uid[]. Aceita o formato atual (map keyed por uid)
- * e o legado (array de { uid, ... }) — mesma tolerância do frontend.
- */
-function interestedUidsFrom(byAuction: unknown): Record<string, string[]> {
-  const result: Record<string, string[]> = {};
-  Object.entries(record(byAuction)).forEach(([auctionId, rawEntries]) => {
-    const id = String(auctionId || "").trim();
-    if (!id) return;
-    const uids = new Set<string>();
-    if (Array.isArray(rawEntries)) {
-      rawEntries.forEach(entry => {
-        const uid = String(record(entry).uid || "").trim();
-        if (uid) uids.add(uid);
-      });
-    } else {
-      Object.keys(record(rawEntries)).forEach(uid => {
-        const key = String(uid || "").trim();
-        if (key) uids.add(key);
-      });
-    }
-    if (uids.size > 0) result[id] = Array.from(uids);
-  });
-  return result;
-}
-
-/** true/false/null preservados; qualquer outra coisa → undefined ("—"). */
-function toQuestState(value: unknown): QuestState {
-  if (value === true || value === false || value === null) return value;
-  return undefined;
-}
-
-function toWatchCharacter(raw: unknown): WatchCharacter {
-  const data = record(raw);
-  return {
-    id: String(data.id || "").trim(),
-    name: String(data.name || ""),
-    level: Number(data.level || 0),
-    vocation: String(data.vocation || ""),
-    server: String(data.server || ""),
-    auctionEndTs: data.auctionEndTs === null || data.auctionEndTs === undefined
-      ? null
-      : Number(data.auctionEndTs),
-    url: String(data.url || ""),
-    soulwarCompleted: toQuestState(data.soulwarCompleted),
-    sanguineCompleted: toQuestState(data.sanguineCompleted),
-    cryptCompleted: toQuestState(data.cryptCompleted),
-    itemsValueRc: typeof data.itemsValueRc === "number" && Number.isFinite(data.itemsValueRc)
-      ? Number(data.itemsValueRc)
-      : null,
-    // Campos de itens EMBUTIDOS pela publicação (fallback do Valor dos
-    // Itens). Ausência ≠ zero: sem itemsTotalKk numérico não há fallback.
-    itemsTotalKk: typeof data.itemsTotalKk === "number" && Number.isFinite(data.itemsTotalKk)
-      ? Number(data.itemsTotalKk)
-      : null,
-    itemsGoldKk: Number(data.itemsGoldKk || 0),
-    itemsMatchesCount: Array.isArray(data.itemsMatches) ? data.itemsMatches.length : 0,
-  };
-}
-
-/**
- * Cotações GLOBAIS por servidor (appSettings/global.serverCoinRates) — a
- * MESMA fonte da coluna RC do painel. Espelho de sanitizeCoinRates +
- * getServerCoinRate do frontend: só pares chave→número finito > 0 valem; a
- * chave é o nome do servidor normalizado em minúsculas (serverKey).
- */
-function toServerCoinRates(raw: unknown): Record<string, number> {
-  const clean: Record<string, number> = {};
-  Object.entries(record(raw)).forEach(([key, value]) => {
-    const rate = Number(value);
-    const normalized = String(key || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (normalized && Number.isFinite(rate) && rate > 0) clean[normalized] = rate;
-  });
-  return clean;
-}
-
-function serverRateOf(rates: Record<string, number>, server: string): number {
-  const key = String(server || "").replace(/\s+/g, " ").trim().toLowerCase();
-  const rate = key ? rates[key] : undefined;
-  return Number.isFinite(rate) && (rate as number) > 0 ? (rate as number) : 0;
-}
+// 137ª: interestedUidsFrom/toQuestState/toWatchCharacter/toServerCoinRates/
+// serverRateOf foram PROMOVIDOS ao telegramCore (fonte única — o comando
+// /bids do webhook usa exatamente os mesmos conversores). Importados acima.
 
 function toWatchPrefs(raw: unknown): WatchUserPrefs {
   const data = record(raw);
@@ -429,7 +354,7 @@ export const bazaarEndingWatch = onSchedule(
     // ── Origem QUESTS: candidatos do agregado × lista oficial ──────────────
     const interestsData = record(interestsSnap.exists ? interestsSnap.data() : undefined);
     const interestedUidsByAuction = interestsSnap.exists
-      ? interestedUidsFrom(interestsData.byAuction)
+      ? interestedUidsFromByAuction(interestsData.byAuction)
       : {};
     const bazaarData = record(bazaarSnap.exists ? bazaarSnap.data() : undefined);
     // Interesses de outra versão da lista são resíduo de rotação em curso —
@@ -563,7 +488,7 @@ export const bazaarEndingWatch = onSchedule(
       valueSnaps.forEach(snap => {
         if (snap.exists) valuesByUid[snap.id] = record(record(snap.data()).values);
       });
-      const coinRates = toServerCoinRates(
+      const coinRates = sanitizeServerCoinRates(
         settingsSnap.exists ? record(settingsSnap.data()).serverCoinRates : undefined,
       );
       const candidateById = new Map(questCandidates.map(character => [character.id, character]));
@@ -588,7 +513,7 @@ export const bazaarEndingWatch = onSchedule(
           itemsValueRc: resolveItemsValueRc({
             personalized,
             fallbackTotalKk,
-            coinRate: serverRateOf(coinRates, plan.server),
+            coinRate: serverCoinRateOf(coinRates, plan.server),
           }),
         };
       });
