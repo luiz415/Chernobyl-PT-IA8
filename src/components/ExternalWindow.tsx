@@ -20,6 +20,16 @@ interface Props {
    * a janela existente para frente em vez de ignorar o clique.
    */
   focusSignal?: number;
+  /**
+   * Nome da janela (2º argumento do window.open). No Electron, chega ao
+   * `setWindowOpenHandler` como `details.frameName` — é o que permite ao
+   * processo principal aplicar opções especiais a UMA janela específica
+   * (ex.: `timer-float` vira frameless + always-on-top) sem afetar as
+   * demais. Vazio = comportamento padrão de sempre (144ª).
+   */
+  frameName?: string;
+  /** `false` = janela de tamanho fixo (padrão `true`, como sempre foi). */
+  resizable?: boolean;
 }
 
 // Só o Electron expõe `window.require` — mesmo critério usado em App.tsx,
@@ -58,6 +68,8 @@ export default function ExternalWindow({
   height = 620,
   children,
   focusSignal = 0,
+  frameName = "",
+  resizable = true,
 }: Props) {
   const windowRef = useRef<Window | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -95,8 +107,8 @@ export default function ExternalWindow({
     const left = window.screenX + Math.round((window.outerWidth - width) / 2);
     const top = window.screenY + Math.round((window.outerHeight - height) / 2);
 
-    const features = `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
-    const newWin = window.open("", "", features);
+    const features = `width=${width},height=${height},left=${left},top=${top},resizable=${resizable ? "yes" : "no"},scrollbars=yes`;
+    const newWin = window.open("", frameName, features);
 
     if (!newWin) {
       customAlert("Não foi possível abrir a janela da calculadora. Verifique se popups estão permitidos.");

@@ -337,11 +337,36 @@ function createWindow() {
   // ========================================================================
   // APLICAR ÍCONE A JANELAS FILHAS (window.open) — Calculadora, etc.
   // ========================================================================
-  mainWindow.webContents.setWindowOpenHandler(() => {
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    // ── TIMER FLUTUANTE (144ª) ───────────────────────────────────────────
+    // SÓ a janela aberta com frameName "timer-float" ganha o visual
+    // minimalista: sem a barra de título nativa do Windows (frame: false —
+    // o arrasto é por região CSS no próprio conteúdo), fixada no topo por
+    // padrão (o pino da janela alterna via IPC), tamanho fixo e fora da
+    // barra de tarefas (discreta — reaberta pelo botão do modal Timer).
+    // Qualquer outra janela filha (Câmbio etc.) segue EXATAMENTE como era.
+    if (details.frameName === 'timer-float') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          frame: false,
+          alwaysOnTop: true,
+          resizable: false,
+          skipTaskbar: true,
+          backgroundColor: '#0a0404', // mesmo fundo neutro da janela principal
+        },
+      };
+    }
     return { action: 'allow' };
   });
 
-  mainWindow.webContents.on('did-create-window', (childWindow) => {
+  mainWindow.webContents.on('did-create-window', (childWindow, details) => {
+    // Timer flutuante: nível alto de sobreposição ('screen-saver') — fica
+    // acima inclusive de jogos em janela/borderless. Tela cheia EXCLUSIVA
+    // continua por cima de qualquer janela (limitação do SO).
+    if (details?.frameName === 'timer-float') {
+      try { childWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) {}
+    }
     const windowIcon = resolveWindowIcon();
     if (windowIcon) {
       try {
@@ -5272,6 +5297,29 @@ ipcMain.handle('focus-child-window', async (_event, payload = {}) => {
       if (!win.isVisible()) win.show();
       win.focus();
       return { ok: true };
+    }
+    return { ok: false, error: 'Janela não encontrada.' };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+
+// --- Fixar/soltar uma janela filha no topo (pino do Timer flutuante) ---
+// Mesmo padrão do `focus-child-window`: localiza a filha VIVA pelo título no
+// registro `childWindows`. Nível 'screen-saver' = sobrepõe jogos em
+// janela/borderless (tela cheia exclusiva é limitação do SO).
+ipcMain.handle('set-child-always-on-top', async (_event, payload = {}) => {
+  const wanted = String(payload?.title || '').trim();
+  const value = payload?.value !== false;
+  if (!wanted) return { ok: false, error: 'Título não informado.' };
+  try {
+    for (const win of childWindows) {
+      if (!win || win.isDestroyed()) continue;
+      let title = '';
+      try { title = String(win.getTitle() || '').trim(); } catch (_) { continue; }
+      if (title !== wanted) continue;
+      win.setAlwaysOnTop(value, 'screen-saver');
+      return { ok: true, value };
     }
     return { ok: false, error: 'Janela não encontrada.' };
   } catch (error) {

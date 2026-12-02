@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Hourglass, Play, RotateCcw, TimerIcon, X } from "lucide-react";
+import { AppWindow, Hourglass, Pin, PinOff, Play, RotateCcw, TimerIcon, X } from "lucide-react";
+import ExternalWindow from "./ExternalWindow";
 import {
   getTimerSnapshot,
   readTimerDelayPref,
@@ -19,7 +20,26 @@ import { formatTimerMs, type TimerSnapshot } from "../utils/timerCore";
 //   • esmeralda: ciclo normal;            • âmbar: últimos 10s (pós-aviso);
 //   • vermelho pulsante: últimos 3s;      • slate: aguardando o atraso de 3s.
 // Mesmo padrão visual dos demais modais (overlay app-modal-* + th-tokens).
+//
+// JANELA FLUTUANTE (144ª, só desktop/Electron): o botão "Janela Flutuante"
+// abre uma vista minimalista via ExternalWindow com frameName "timer-float"
+// — o processo principal a cria SEM a barra de título nativa, fixada no
+// topo (pino alternável) e fora da barra de tarefas. Como o portal renderiza
+// o React da JANELA PRINCIPAL dentro da filha, o estado continua no
+// timerService (fonte única): fechar o modal, a flutuante ou ambos nunca
+// interrompe a contagem. A flutuante também sobrevive ao fechamento do
+// modal (o componente permanece montado no App).
 // ============================================================================
+
+// Só o Electron expõe window.require — mesmo critério do restante do app.
+const isElectron = typeof window !== "undefined" && !!(window as any).require;
+
+/** Título da janela flutuante — chave de busca dos IPCs por título. */
+const TIMER_FLOAT_TITLE = "Chernobyl PT — Timer";
+
+/** Região de arrasto (sem barra nativa, o arrasto é por CSS). */
+const DRAG_STYLE = { WebkitAppRegion: "drag" } as React.CSSProperties;
+const NO_DRAG_STYLE = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
 interface Props {
   open: boolean;
@@ -59,15 +79,154 @@ export function TimerButton({ onClick }: { onClick: () => void }) {
   );
 }
 
+/**
+ * Conteúdo da JANELA FLUTUANTE (144ª) — vista minimalista do mesmo
+ * timerService. Sem barra nativa: a faixa superior é a região de arrasto,
+ * com pino (fixar no topo) e fechar próprios.
+ */
+function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
+  const snapshot = useTimerSnapshot(true);
+  const [delayEnabled, setDelayEnabled] = useState(readTimerDelayPref);
+  const [pinned, setPinned] = useState(true);
+
+  // A janela NASCE fixada (alwaysOnTop no processo principal); este efeito
+  // realinha o estado visual a cada (re)abertura da janela.
+  useEffect(() => {
+    setPinned(true);
+    setDelayEnabled(readTimerDelayPref());
+  }, []);
+
+  const applyPin = (value: boolean) => {
+    setPinned(value);
+    try {
+      const { ipcRenderer } = (window as any).require("electron");
+      ipcRenderer.invoke("set-child-always-on-top", { title: TIMER_FLOAT_TITLE, value });
+    } catch { /* fora do Electron o botão nem é renderizado */ }
+  };
+
+  const { phase, cycleRemainingMs, totalRemainingMs, waitingRemainingMs } = snapshot;
+  const running = phase === "running";
+  const waiting = phase === "waiting";
+  const finished = phase === "finished";
+  const cycleSeconds = Math.ceil(cycleRemainingMs / 1000);
+  const cycleTone = !running
+    ? "text-slate-400"
+    : cycleSeconds <= 3
+      ? "text-red-400 animate-pulse"
+      : cycleSeconds <= 10
+        ? "text-amber-300"
+        : "text-emerald-300";
+
+  return (
+    <div className="flex h-full flex-col select-none" style={{ background: "var(--th-bg-raised, #0a0404)" }}>
+      {/* Barra de título própria (região de arrasto) */}
+      <div className="flex items-center justify-between gap-1 border-b border-white/10 px-2 py-1" style={DRAG_STYLE}>
+        <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-[0.18em] text-sky-300/90">
+          <TimerIcon size={10} /> Timer
+        </span>
+        <span className="flex items-center gap-0.5" style={NO_DRAG_STYLE}>
+          <button
+            onClick={() => applyPin(!pinned)}
+            className={`p-1 rounded transition-colors cursor-pointer ${pinned ? "text-amber-300 hover:text-amber-200 bg-amber-500/10" : "text-slate-500 hover:text-slate-300 hover:bg-white/5"}`}
+            title={pinned ? "Fixado no topo — clique para soltar" : "Solto — clique para fixar sobre outros programas"}
+          >
+            {pinned ? <Pin size={11} /> : <PinOff size={11} />}
+          </button>
+          <button
+            onClick={onCloseWindow}
+            className="p-1 rounded text-slate-500 hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+            title="Fechar a janela flutuante (o Timer continua no app)"
+          >
+            <X size={11} />
+          </button>
+        </span>
+      </div>
+
+      {/* Ciclo em destaque */}
+      <div className="flex flex-1 flex-col items-center justify-center px-2">
+        {waiting ? (
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 animate-pulse">
+            <Hourglass size={11} /> Início em {Math.max(1, Math.ceil(waitingRemainingMs / 1000))}…
+          </span>
+        ) : (
+          <span className={`font-mono font-black leading-none tracking-tight transition-colors ${cycleTone}`} style={{ fontSize: "40px" }}>
+            {formatTimerMs(running || finished ? cycleRemainingMs : 90_000)}
+          </span>
+        )}
+        <span className={`mt-1 font-mono text-[11px] font-bold ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-500"}`}>
+          Boss {formatTimerMs(totalRemainingMs)}
+        </span>
+      </div>
+
+      {/* Controles compactos */}
+      <div className="flex items-center gap-1 border-t border-white/10 px-2 py-1.5">
+        <button
+          onClick={() => startTimer(delayEnabled)}
+          disabled={running || waiting}
+          className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+        >
+          <Play size={9} /> Iniciar
+        </button>
+        <button
+          onClick={resetTimer}
+          disabled={phase === "idle"}
+          className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-rose-300 transition-colors hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+        >
+          <RotateCcw size={9} /> Reset
+        </button>
+        <label className="inline-flex items-center gap-1 cursor-pointer select-none" title="Atraso de 3 segundos ao iniciar">
+          <input
+            type="checkbox"
+            checked={delayEnabled}
+            onChange={event => {
+              setDelayEnabled(event.target.checked);
+              writeTimerDelayPref(event.target.checked);
+            }}
+            className="h-3 w-3 accent-sky-500 cursor-pointer"
+          />
+          <span className="text-[9px] text-slate-500">3s</span>
+        </label>
+      </div>
+    </div>
+  );
+}
+
 export default function TimerModal({ open, onClose }: Props) {
   const snapshot = useTimerSnapshot(open);
   const [delayEnabled, setDelayEnabled] = useState(readTimerDelayPref);
+  // Janela flutuante (144ª): estado FORA do bloco condicional do modal — a
+  // flutuante sobrevive ao fechamento do modal (o componente segue montado
+  // no App). `floatInstance` zera o estado interno a cada reabertura.
+  const [floatOpen, setFloatOpen] = useState(false);
+  const [floatSignal, setFloatSignal] = useState(0);
+  const [floatInstance, setFloatInstance] = useState(0);
 
   useEffect(() => {
     if (open) setDelayEnabled(readTimerDelayPref());
   }, [open]);
 
-  if (!open) return null;
+  const openFloat = () => {
+    setFloatInstance(value => value + 1);
+    setFloatSignal(value => value + 1);
+    setFloatOpen(true);
+  };
+
+  const floatWindow = isElectron ? (
+    <ExternalWindow
+      open={floatOpen}
+      onClose={() => setFloatOpen(false)}
+      title={TIMER_FLOAT_TITLE}
+      width={240}
+      height={196}
+      frameName="timer-float"
+      resizable={false}
+      focusSignal={floatSignal}
+    >
+      <TimerFloatContent key={floatInstance} onCloseWindow={() => setFloatOpen(false)} />
+    </ExternalWindow>
+  ) : null;
+
+  if (!open) return floatWindow;
 
   const { phase, cycleRemainingMs, totalRemainingMs, waitingRemainingMs } = snapshot;
   const running = phase === "running";
@@ -93,6 +252,8 @@ export default function TimerModal({ open, onClose }: Props) {
   const totalFraction = Math.max(0, Math.min(1, totalRemainingMs / (25 * 60_000)));
 
   return (
+    <>
+    {floatWindow}
     <div className="app-modal-overlay fixed inset-0 z-[1300] flex items-center justify-center bg-black/75 backdrop-blur-sm" onClick={onClose}>
       <div
         className="app-modal-frame w-full max-w-xs rounded-xl border border-[var(--th-line)]/60 bg-[var(--th-bg-raised)] shadow-2xl shadow-black/60"
@@ -173,6 +334,19 @@ export default function TimerModal({ open, onClose }: Props) {
             </button>
           </div>
 
+          {/* Janela flutuante (144ª) — só desktop: frameless + fixada no
+              topo, com pino próprio. Na Web o recurso não existe
+              (navegador não sobrepõe outros programas). */}
+          {isElectron && (
+            <button
+              onClick={openFloat}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] font-black uppercase tracking-wider text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-sky-200 cursor-pointer"
+              title="Abre o Timer em uma janela compacta sem bordas, fixada sobre outros programas (pino para soltar/fixar)"
+            >
+              <AppWindow size={12} /> Janela Flutuante
+            </button>
+          )}
+
           <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -193,5 +367,6 @@ export default function TimerModal({ open, onClose }: Props) {
         </div>
       </div>
     </div>
+    </>
   );
 }
