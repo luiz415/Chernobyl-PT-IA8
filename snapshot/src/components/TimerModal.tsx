@@ -118,63 +118,76 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
         : "text-emerald-300";
 
   return (
-    <div className="flex h-full flex-col select-none" style={{ background: "var(--th-bg-raised, #0a0404)" }}>
+    <div className="flex h-full flex-col select-none overflow-hidden" style={{ background: "var(--th-bg-raised, #0a0404)" }}>
       {/* Barra de título própria (região de arrasto) */}
-      <div className="flex items-center justify-between gap-1 border-b border-white/10 px-2 py-1" style={DRAG_STYLE}>
-        <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-[0.18em] text-sky-300/90">
-          <TimerIcon size={10} /> Timer
+      <div
+        className="flex h-[36px] shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-b from-white/[0.06] to-transparent pl-3 pr-1.5"
+        style={DRAG_STYLE}
+      >
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.2em] text-sky-300/90">
+          <TimerIcon size={13} /> Timer
         </span>
-        <span className="flex items-center gap-0.5" style={NO_DRAG_STYLE}>
+        <span className="flex items-center gap-1" style={NO_DRAG_STYLE}>
           <button
             onClick={() => applyPin(!pinned)}
-            className={`p-1 rounded transition-colors cursor-pointer ${pinned ? "text-amber-300 hover:text-amber-200 bg-amber-500/10" : "text-slate-500 hover:text-slate-300 hover:bg-white/5"}`}
+            className={`flex h-[25px] w-[28px] items-center justify-center rounded-md border transition-colors cursor-pointer ${
+              pinned
+                ? "border-amber-400/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200"
+                : "border-white/10 bg-white/[0.04] text-slate-400 hover:bg-white/10 hover:text-slate-200"
+            }`}
             title={pinned ? "Fixado no topo — clique para soltar" : "Solto — clique para fixar sobre outros programas"}
           >
-            {pinned ? <Pin size={11} /> : <PinOff size={11} />}
+            {pinned ? <Pin size={14} /> : <PinOff size={14} />}
           </button>
           <button
             onClick={onCloseWindow}
-            className="p-1 rounded text-slate-500 hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+            className="flex h-[25px] w-[28px] items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-slate-400 transition-colors hover:border-red-400/40 hover:bg-red-500/20 hover:text-red-300 cursor-pointer"
             title="Fechar a janela flutuante (o Timer continua no app)"
           >
-            <X size={11} />
+            <X size={14} />
           </button>
         </span>
       </div>
 
-      {/* Ciclo em destaque */}
-      <div className="flex flex-1 flex-col items-center justify-center px-2">
+      {/* Ciclo em destaque + total do Boss */}
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-3">
         {waiting ? (
-          <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-300 animate-pulse">
-            <Hourglass size={11} /> Início em {Math.max(1, Math.ceil(waitingRemainingMs / 1000))}…
+          <span className="inline-flex items-center gap-2 text-sm font-black uppercase tracking-wider text-sky-300 animate-pulse">
+            <Hourglass size={15} /> Início em {Math.max(1, Math.ceil(waitingRemainingMs / 1000))}…
           </span>
         ) : (
-          <span className={`font-mono font-black leading-none tracking-tight transition-colors ${cycleTone}`} style={{ fontSize: "40px" }}>
+          <span className={`font-mono font-black leading-none tracking-tight transition-colors ${cycleTone}`} style={{ fontSize: "42px" }}>
             {formatTimerMs(running || finished ? cycleRemainingMs : 90_000)}
           </span>
         )}
-        <span className={`mt-1 font-mono text-[11px] font-bold ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-500"}`}>
-          Boss {formatTimerMs(totalRemainingMs)}
+        <span className="mt-1.5 inline-flex items-baseline gap-1.5">
+          <span className="text-[9px] font-black uppercase tracking-[0.18em] text-slate-500">Boss</span>
+          <span className={`font-mono text-xs font-bold ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-400"}`}>
+            {formatTimerMs(totalRemainingMs)}
+          </span>
         </span>
       </div>
 
-      {/* Controles compactos */}
-      <div className="flex items-center gap-1 border-t border-white/10 px-2 py-1.5">
+      {/* Controles */}
+      <div className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-white/[0.03] px-2.5 py-2">
         <button
           onClick={() => startTimer(delayEnabled)}
           disabled={running || waiting}
-          className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-300 transition-colors hover:bg-emerald-500/25 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
         >
-          <Play size={9} /> Iniciar
+          <Play size={11} /> Iniciar
         </button>
         <button
           onClick={resetTimer}
           disabled={phase === "idle"}
-          className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-rose-300 transition-colors hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[10px] font-black uppercase tracking-wider text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
         >
-          <RotateCcw size={9} /> Reset
+          <RotateCcw size={11} /> Reset
         </button>
-        <label className="inline-flex items-center gap-1 cursor-pointer select-none" title="Atraso de 3 segundos ao iniciar">
+        <label
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1.5 cursor-pointer select-none transition-colors hover:bg-white/[0.08]"
+          title="Atraso de 3 segundos ao iniciar"
+        >
           <input
             type="checkbox"
             checked={delayEnabled}
@@ -182,9 +195,9 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
               setDelayEnabled(event.target.checked);
               writeTimerDelayPref(event.target.checked);
             }}
-            className="h-3 w-3 accent-sky-500 cursor-pointer"
+            className="h-3.5 w-3.5 accent-sky-500 cursor-pointer"
           />
-          <span className="text-[9px] text-slate-500">3s</span>
+          <span className="text-[10px] font-bold text-slate-400">3s</span>
         </label>
       </div>
     </div>
@@ -216,8 +229,8 @@ export default function TimerModal({ open, onClose }: Props) {
       open={floatOpen}
       onClose={() => setFloatOpen(false)}
       title={TIMER_FLOAT_TITLE}
-      width={240}
-      height={196}
+      width={288}
+      height={164}
       frameName="timer-float"
       resizable={false}
       focusSignal={floatSignal}
