@@ -160,7 +160,7 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
             {formatTimerMs(running || finished ? cycleRemainingMs : 90_000)}
           </span>
         )}
-        <span className="mt-1.5 inline-flex items-baseline gap-1.5">
+        <span className="mt-0.5 inline-flex items-baseline gap-1.5">
           <span className="text-[9px] font-black uppercase tracking-[0.18em] text-slate-500">Boss</span>
           <span className={`font-mono text-xs font-bold ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-400"}`}>
             {formatTimerMs(totalRemainingMs)}
@@ -169,7 +169,7 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
       </div>
 
       {/* Controles */}
-      <div className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-white/[0.03] px-2.5 py-2">
+      <div className="flex shrink-0 items-center gap-1.5 border-t border-white/10 bg-white/[0.03] px-2.5 py-1.5">
         <button
           onClick={() => startTimer(delayEnabled)}
           disabled={running || waiting}
@@ -230,7 +230,7 @@ export default function TimerModal({ open, onClose }: Props) {
       onClose={() => setFloatOpen(false)}
       title={TIMER_FLOAT_TITLE}
       width={288}
-      height={164}
+      height={146}
       frameName="timer-float"
       resizable={false}
       focusSignal={floatSignal}
