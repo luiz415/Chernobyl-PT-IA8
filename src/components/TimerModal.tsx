@@ -135,12 +135,12 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
       {/* Brilho ambiente discreto atrás do contador */}
       <div
         className="pointer-events-none absolute inset-0"
-        style={{ background: "radial-gradient(70px 38px at 50% 62%, rgba(56,189,248,0.08), transparent 70%)" }}
+        style={{ background: "radial-gradient(60px 26px at 50% 70%, rgba(56,189,248,0.08), transparent 70%)" }}
       />
 
       {/* Barra de título própria (região de arrasto) */}
       <div
-        className="relative flex h-[30px] shrink-0 items-center gap-1 border-b border-white/10 bg-gradient-to-b from-white/[0.07] to-transparent pl-2 pr-1"
+        className="relative flex h-[28px] shrink-0 items-center gap-1 border-b border-white/10 bg-gradient-to-b from-white/[0.07] to-transparent pl-2 pr-1"
         style={DRAG_STYLE}
       >
         <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-[0.14em] text-sky-300/90">
@@ -185,46 +185,47 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
         </span>
       </div>
 
-      {/* Miolo: Iniciar | contador + Boss | Reset */}
+      {/* Linha única: Iniciar | ciclo · Boss | Reset */}
       <div className="relative flex min-h-0 flex-1 items-stretch gap-0.5 px-1 pb-1.5 pt-1">
         <button
           onClick={() => startTimer(delayEnabled)}
           disabled={running || waiting}
-          className="flex w-[58px] shrink-0 items-center justify-center rounded-lg border border-emerald-400/40 bg-gradient-to-b from-emerald-500/25 to-emerald-500/5 text-emerald-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-all hover:from-emerald-500/35 hover:to-emerald-500/15 hover:text-emerald-200 hover:shadow-[0_0_14px_rgba(16,185,129,0.25)] active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:shadow-none cursor-pointer"
+          className="flex w-[32px] shrink-0 items-center justify-center rounded-md border border-emerald-400/40 bg-gradient-to-b from-emerald-500/25 to-emerald-500/5 text-emerald-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-all hover:from-emerald-500/35 hover:to-emerald-500/15 hover:text-emerald-200 hover:shadow-[0_0_14px_rgba(16,185,129,0.25)] active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:shadow-none cursor-pointer"
           title="Iniciar"
         >
-          <Play size={19} />
+          <Play size={16} />
         </button>
 
-        <div className="flex min-w-0 flex-1 flex-col items-center justify-center">
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1">
           {waiting ? (
-            <span className="flex flex-col items-center gap-0.5 text-center text-[10px] font-black uppercase leading-tight tracking-wider text-sky-300 animate-pulse">
-              <Hourglass size={13} />
-              Início em {Math.max(1, Math.ceil(waitingRemainingMs / 1000))}…
+            <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase tracking-wider text-sky-300 animate-pulse">
+              <Hourglass size={13} /> {Math.max(1, Math.ceil(waitingRemainingMs / 1000))}…
             </span>
           ) : (
             <span
               className={`font-mono font-black leading-none tracking-tight transition-colors ${cycleTone}`}
               style={{ fontSize: "20px", textShadow: accent.glow }}
+              title="Ciclo de 01:30"
             >
               {formatTimerMs(running || finished ? cycleRemainingMs : 90_000)}
             </span>
           )}
-          <span className="mt-0.5 inline-flex items-baseline gap-1" title="Tempo total do Boss">
-            <span className="text-[8px] font-black uppercase tracking-[0.16em] text-slate-500">Boss</span>
-            <span className={`font-mono text-[10px] font-bold ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-400"}`}>
-              {formatTimerMs(totalRemainingMs)}
-            </span>
+          <span className="h-3.5 w-px shrink-0 bg-white/15" />
+          <span
+            className={`font-mono text-[11px] font-bold leading-none ${finished ? "text-red-400" : running ? "text-sky-300/90" : "text-slate-400"}`}
+            title="Tempo total do Boss"
+          >
+            {formatTimerMs(totalRemainingMs)}
           </span>
         </div>
 
         <button
           onClick={resetTimer}
           disabled={phase === "idle"}
-          className="flex w-[58px] shrink-0 items-center justify-center rounded-lg border border-rose-400/40 bg-gradient-to-b from-rose-500/20 to-rose-500/5 text-rose-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-all hover:from-rose-500/30 hover:to-rose-500/10 hover:text-rose-200 hover:shadow-[0_0_14px_rgba(244,63,94,0.25)] active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:shadow-none cursor-pointer"
+          className="flex w-[32px] shrink-0 items-center justify-center rounded-md border border-rose-400/40 bg-gradient-to-b from-rose-500/20 to-rose-500/5 text-rose-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-all hover:from-rose-500/30 hover:to-rose-500/10 hover:text-rose-200 hover:shadow-[0_0_14px_rgba(244,63,94,0.25)] active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:shadow-none cursor-pointer"
           title="Reset"
         >
-          <RotateCcw size={19} />
+          <RotateCcw size={16} />
         </button>
       </div>
 
@@ -264,8 +265,8 @@ export default function TimerModal({ open, onClose }: Props) {
       open={floatOpen}
       onClose={() => setFloatOpen(false)}
       title={TIMER_FLOAT_TITLE}
-      width={186}
-      height={88}
+      width={176}
+      height={64}
       frameName="timer-float"
       resizable={false}
       focusSignal={floatSignal}
