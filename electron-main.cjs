@@ -37,6 +37,41 @@ function parseTimerFloatSize(features) {
   };
   return { width: readDim('width', 176), height: readDim('height', 64) };
 }
+
+// Última posição da janela flutuante do Timer, persistida em disco (userData)
+// — sobrevive a fechar a janela E a fechar o aplicativo. Cache em memória
+// evita reler o arquivo a cada abertura.
+let timerFloatPosCache; // undefined = ainda não lido; null = sem posição salva
+function timerFloatPosFile() {
+  return path.join(app.getPath('userData'), 'timer-float-position.json');
+}
+function loadTimerFloatPosition() {
+  if (timerFloatPosCache !== undefined) return timerFloatPosCache;
+  timerFloatPosCache = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(timerFloatPosFile(), 'utf8'));
+    if (Number.isFinite(raw?.x) && Number.isFinite(raw?.y)) {
+      timerFloatPosCache = { x: Math.round(raw.x), y: Math.round(raw.y) };
+    }
+  } catch (_) { /* primeira execução ou arquivo corrompido: sem posição */ }
+  return timerFloatPosCache;
+}
+function saveTimerFloatPosition(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  timerFloatPosCache = { x: Math.round(x), y: Math.round(y) };
+  try { fs.writeFileSync(timerFloatPosFile(), JSON.stringify(timerFloatPosCache)); } catch (_) {}
+}
+// Garante que a posição salva continua VISÍVEL (monitor desligado/removido,
+// resolução alterada): prende a janela à área de trabalho mais próxima.
+function clampTimerFloatPosition(pos, size) {
+  try {
+    const area = screen.getDisplayMatching({ x: pos.x, y: pos.y, width: size.width, height: size.height }).workArea;
+    return {
+      x: Math.min(Math.max(pos.x, area.x), Math.max(area.x, area.x + area.width - size.width)),
+      y: Math.min(Math.max(pos.y, area.y), Math.max(area.y, area.y + area.height - size.height)),
+    };
+  } catch (_) { return pos; }
+}
 let closeToTray = true;      // padrão: fechar para a bandeja
 let startMinimized = false;  // true quando iniciado pelo login automático do Windows
 
@@ -365,6 +400,9 @@ function createWindow() {
       // lido aqui e FORÇADO nas opções da BrowserWindow (que não sofrem
       // esse bloqueio), com useContentSize para o conteúdo bater exato.
       const size = parseTimerFloatSize(details.features);
+      // Reabre onde o usuário deixou da última vez (persistido em disco).
+      const savedPos = loadTimerFloatPosition();
+      const pos = savedPos ? clampTimerFloatPosition(savedPos, size) : null;
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -378,6 +416,7 @@ function createWindow() {
           useContentSize: true,
           minWidth: 1,
           minHeight: 1,
+          ...(pos ? { x: pos.x, y: pos.y } : {}),
         },
       };
     }
@@ -397,6 +436,16 @@ function createWindow() {
         childWindow.setMinimumSize(1, 1);
         childWindow.setContentSize(size.width, size.height);
       } catch (_) {}
+      // Persistência da posição: ao fim de cada arrasto E no fechamento
+      // (inclusive quando o app inteiro é fechado com a janela aberta).
+      const rememberPosition = () => {
+        try {
+          const [x, y] = childWindow.getPosition();
+          saveTimerFloatPosition(x, y);
+        } catch (_) {}
+      };
+      childWindow.on('moved', rememberPosition);
+      childWindow.on('close', rememberPosition);
     }
     const windowIcon = resolveWindowIcon();
     if (windowIcon) {

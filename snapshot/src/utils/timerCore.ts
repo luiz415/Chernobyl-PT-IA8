@@ -2,7 +2,7 @@
 // TIMER (143ª) — NÚCLEO PURO de tempo e bips.
 // ----------------------------------------------------------------------------
 // Zero dependências e zero efeitos: tudo aqui é função pura sobre timestamps
-// ABSOLUTOS (epoch ms). O serviço (timerService) e a UI (TimerModal) derivam
+// ABSOLUTOS (epoch ms). O serviço (timerService) e a UI (TimerFloat) derivam
 // o estado inteiro de UMA âncora (`startAtMs`) + `Date.now()`:
 //
 //   • nada de "subtrair 1s por tick": atraso de timer, aba em segundo plano
