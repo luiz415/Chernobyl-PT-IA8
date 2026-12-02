@@ -40,6 +40,10 @@ import { reconcileExpectedProfitIntoWatchedLists } from "./utils/bazaarWatchedIt
 import { applySanguineOutcomeToOwnServices, fetchAllSharedServicesAsWaiting, isServiceProbablyDone, readAllSharedServicesCache, readServiceRequestsCache, readSharedServicesCache, replaceOwnerSharedServicesInWaitingCache } from "./services/sharedServicesService";
 import { backfillServiceQueueEntries, buildServiceQueueKey, freeServiceQueueEntry, registerServiceQueueEntry } from "./services/serviceQueueIndexService";
 import NotesPanel from "./components/NotesPanel";
+// Timer (143ª): botão do cabeçalho + modal. Import DIRETO (não-lazy): o
+// botão é permanente no header e o serviço precisa viver no bundle principal
+// para o timer continuar em segundo plano com o modal fechado.
+import TimerModal, { TimerButton } from "./components/TimerModal";
 import { useNotifications } from "./hooks/useNotifications";
 import { NotificationCenter } from "./components/NotificationCenter";
 import { useAuth } from "./context/AuthContext";
@@ -582,6 +586,9 @@ export default function App() {
   const [editing, setEditing] = useState<Character | null>(null);
   const [characterModalMode, setCharacterModalMode] = useState<"create" | "edit">("create");
   const [calcOpen, setCalcOpen] = useState(false);
+  // Timer (143ª): visibilidade do modal — a CONTAGEM vive no timerService
+  // (singleton), então fechar o modal nunca interrompe o timer.
+  const [timerOpen, setTimerOpen] = useState(false);
   // Guia de Imbuements: modal somente-leitura, sem qualquer efeito nos dados.
   const [imbueOpen, setImbueOpen] = useState(false);
   // Import RTC: gerenciador de códigos de importação (recomendados + pessoais).
@@ -6369,6 +6376,9 @@ export default function App() {
           <button onClick={handleOpenCalc} className="inline-flex items-center gap-0.5 sm:gap-1 rounded-md border border-[var(--th-line)]/80 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:border-amber-600/50 hover:text-amber-200 transition-all duration-200 cursor-pointer" title="Câmbio" style={{ padding: "clamp(2.7px, 0.54vh, 5.4px) clamp(5.4px, 0.9vw, 9px)", fontSize: "clamp(8.1px, 1.35vh, 9.9px)" }}>
             <Calculator size={11} className="sm:w-[13px] sm:h-[13px]" /> <span className="hidden sm:inline">Câmbio</span>
           </button>
+          {/* Timer (143ª) — ciclos de 01:30 + total do Boss 25:00; o ponto
+              verde pulsante indica contagem ativa em segundo plano. */}
+          <TimerButton onClick={() => setTimerOpen(true)} />
           {/* 115ª — Lucro Esperado (SW/SG/GB + Itens Crypt): consulta aberta
               a TODOS os usuários; a edição dos "Valores Considerados" dentro
               do modal é exclusiva do Boss (backend revalida nas Rules de
@@ -6853,6 +6863,7 @@ export default function App() {
         />
       )}
       <CurrencyCalculator open={calcOpen} onClose={() => setCalcOpen(false)} focusSignal={calcFocusSignal} />
+      <TimerModal open={timerOpen} onClose={() => setTimerOpen(false)} />
       {/* RC Servidores — cotação GLOBAL do RC por servidor (só Boss). */}
       {isBossUser && serverRatesOpen && (
         <ServerCoinRatesModal onClose={() => setServerRatesOpen(false)} />
