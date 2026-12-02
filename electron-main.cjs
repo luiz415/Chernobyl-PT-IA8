@@ -23,6 +23,20 @@ let tray = null;
  * continua sendo do renderer: nada aqui abre nem fecha janela.
  */
 const childWindows = new Set();
+
+// Tamanho pedido pelo renderer para o Timer flutuante (144ª), lido da string
+// de features do window.open (ex.: "width=176,height=64,..."). O renderer é a
+// fonte da verdade do layout; aqui só se extrai e aplica sem o clamp mínimo
+// que o Chromium/Windows impõe a popups. Fallback: 176x64.
+function parseTimerFloatSize(features) {
+  const text = String(features || '');
+  const readDim = (name, fallback) => {
+    const match = new RegExp(`(?:^|[,\\s])${name}=(\\d+)`, 'i').exec(text);
+    const value = match ? parseInt(match[1], 10) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  return { width: readDim('width', 176), height: readDim('height', 64) };
+}
 let closeToTray = true;      // padrão: fechar para a bandeja
 let startMinimized = false;  // true quando iniciado pelo login automático do Windows
 
@@ -346,6 +360,11 @@ function createWindow() {
     // barra de tarefas (discreta — reaberta pelo botão do modal Timer).
     // Qualquer outra janela filha (Câmbio etc.) segue EXATAMENTE como era.
     if (details.frameName === 'timer-float') {
+      // O Chromium/Windows impõe tamanho MÍNIMO a popups de window.open e
+      // pode ignorar reduções pedidas via features — por isso o tamanho é
+      // lido aqui e FORÇADO nas opções da BrowserWindow (que não sofrem
+      // esse bloqueio), com useContentSize para o conteúdo bater exato.
+      const size = parseTimerFloatSize(details.features);
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -354,6 +373,11 @@ function createWindow() {
           resizable: false,
           skipTaskbar: true,
           backgroundColor: '#0a0404', // mesmo fundo neutro da janela principal
+          width: size.width,
+          height: size.height,
+          useContentSize: true,
+          minWidth: 1,
+          minHeight: 1,
         },
       };
     }
@@ -366,6 +390,13 @@ function createWindow() {
     // continua por cima de qualquer janela (limitação do SO).
     if (details?.frameName === 'timer-float') {
       try { childWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) {}
+      // Reforço contra o clamp de tamanho mínimo do SO/Chromium: zera o
+      // mínimo e reaplica o tamanho de CONTEÚDO pedido pelo renderer.
+      try {
+        const size = parseTimerFloatSize(details.features);
+        childWindow.setMinimumSize(1, 1);
+        childWindow.setContentSize(size.width, size.height);
+      } catch (_) {}
     }
     const windowIcon = resolveWindowIcon();
     if (windowIcon) {
