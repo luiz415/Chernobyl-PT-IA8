@@ -135,7 +135,7 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
       {/* Brilho ambiente discreto atrás do contador */}
       <div
         className="pointer-events-none absolute inset-0"
-        style={{ background: "radial-gradient(80px 44px at 50% 64%, rgba(56,189,248,0.08), transparent 70%)" }}
+        style={{ background: "radial-gradient(70px 38px at 50% 62%, rgba(56,189,248,0.08), transparent 70%)" }}
       />
 
       {/* Barra de título própria (região de arrasto) */}
@@ -186,7 +186,7 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
       </div>
 
       {/* Miolo: Iniciar | contador + Boss | Reset */}
-      <div className="relative flex min-h-0 flex-1 items-stretch gap-1 px-1.5 pb-1.5 pt-1">
+      <div className="relative flex min-h-0 flex-1 items-stretch gap-0.5 px-1 pb-1.5 pt-1">
         <button
           onClick={() => startTimer(delayEnabled)}
           disabled={running || waiting}
@@ -205,7 +205,7 @@ function TimerFloatContent({ onCloseWindow }: { onCloseWindow: () => void }) {
           ) : (
             <span
               className={`font-mono font-black leading-none tracking-tight transition-colors ${cycleTone}`}
-              style={{ fontSize: "22px", textShadow: accent.glow }}
+              style={{ fontSize: "20px", textShadow: accent.glow }}
             >
               {formatTimerMs(running || finished ? cycleRemainingMs : 90_000)}
             </span>
@@ -264,8 +264,8 @@ export default function TimerModal({ open, onClose }: Props) {
       open={floatOpen}
       onClose={() => setFloatOpen(false)}
       title={TIMER_FLOAT_TITLE}
-      width={204}
-      height={94}
+      width={186}
+      height={88}
       frameName="timer-float"
       resizable={false}
       focusSignal={floatSignal}
