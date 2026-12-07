@@ -250,6 +250,20 @@ export function bazaarCharacterValueKey(name?: string | null, server?: string | 
   return `${normalizedName}|${normalizedServer}`;
 }
 
+/** Nunca associar valores legados por nome a um leilão. */
+export function auctionItemValue(values: Record<string, unknown> | undefined, auctionId: string): { kk?: unknown; rc?: unknown } | null {
+  const id = String(auctionId || "").trim();
+  if (!id) return null;
+  const entry = values?.[id];
+  return entry && typeof entry === "object" && !Array.isArray(entry)
+    ? entry as { kk?: unknown; rc?: unknown } : null;
+}
+
+/** Espelhos antigos podem conter valores herdados por nome; não são confiáveis. */
+export function trustedItemsWatchRows(data: Record<string, unknown>): unknown[] {
+  return data.auctionIdentityVersion === 2 && Array.isArray(data.rows) ? data.rows : [];
+}
+
 /** Conversão kk → RC — espelho EXATO de computeItemRC (utils/itemSale.ts). */
 export function computeItemRcCore(rateKk: number, totalKk: number): number {
   if (!Number.isFinite(rateKk) || rateKk <= 0) return 0;

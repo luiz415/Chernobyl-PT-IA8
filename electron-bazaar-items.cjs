@@ -487,7 +487,7 @@ function registerBazaarItemsMethod(deps) {
           }
 
           const auction = list[index];
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           if (!key) continue;
 
           const outcome = await fetchOneAuctionJson(page, auction);
@@ -571,11 +571,11 @@ function registerBazaarItemsMethod(deps) {
       const failedCount = Math.max(0, list.length - analyzedCount);
       const failedCharacterList = list
         .filter(auction => {
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           return key && details[key] && details[key].error;
         })
         .map(auction => {
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           return {
             id: String(auction?.id || ''),
             name: String(auction?.name || ''),

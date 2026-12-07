@@ -98,9 +98,7 @@ function snapshotMatchesTarget(
   target: { origin: "quest" | "item"; auctionKey?: string; name?: string; server?: string },
 ): boolean {
   if (snapshot.origin !== target.origin) return false;
-  if (target.auctionKey && snapshot.auctionKey && snapshot.auctionKey === target.auctionKey) return true;
-  const targetPair = lastBidPairKey(target.name, target.server);
-  return !!targetPair && lastBidPairKey(snapshot.name, snapshot.server) === targetPair;
+  return !!target.auctionKey && !!snapshot.auctionKey && snapshot.auctionKey === target.auctionKey;
 }
 
 /** Saneamento defensivo do que veio do localStorage (dados antigos/corrompidos

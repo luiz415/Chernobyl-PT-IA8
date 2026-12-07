@@ -1064,7 +1064,7 @@ export default function App() {
         const itemsQuery = loadItemsLastQuery();
         if (itemsQuery && Array.isArray(itemsQuery.results)) {
           const characters = itemsQuery.results.map(result => ({
-            id: result.id || result.url || result.name,
+            id: result.id,
             name: result.name,
             server: result.server,
             auctionEndTs: result.auctionEndTs ?? null,

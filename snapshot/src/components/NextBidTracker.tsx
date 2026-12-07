@@ -88,10 +88,9 @@ import {
   BAZAAR_ITEMS_INTERESTS_KEY_PREFIX,
   BAZAAR_ITEMS_INTERESTS_UPDATED_EVENT,
   BAZAAR_ITEMS_LAST_QUERY_UPDATED_EVENT,
-  canonicalServerKey,
   isItemsInterestMarked,
   loadItemsInterestRecords,
-  loadItemsLastQuery,
+  loadItemsLastQueryForUser,
   type BazaarItemsCharacterResult,
 } from "../utils/bazaarWatchedItems";
 import {
@@ -173,15 +172,6 @@ function compareByAuctionEnd(a: NextBidEntry, b: NextBidEntry): number {
   const endB = b.endTs ?? Number.POSITIVE_INFINITY;
   if (endA !== endB) return endA - endB;
   return String(a.character.name || "").localeCompare(String(b.character.name || ""));
-}
-
-/** Par nome+servidor normalizado p/ deduplicação entre categorias — mesma
- *  normalização dos interesses da guia Itens (nome caixa-insensível +
- *  canonicalServerKey, com .toLowerCase() porque o fallback preserva caixa). */
-function characterPairKey(name: string | undefined, server: string | undefined): string {
-  const nameKey = String(name || "").trim().toLowerCase();
-  const serverKey = canonicalServerKey(String(server || "")).toLowerCase();
-  return nameKey && serverKey ? `${nameKey}|${serverKey}` : "";
 }
 
 /**
@@ -272,10 +262,10 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
     const nowUnixTs = Math.floor(nowMs / 1000);
     // Fonte LOCAL da guia Itens (dispositivo do Boss) — prioridade sobre os
     // campos embutidos, exatamente como na coluna "Valor Itens (kk)".
-    const localQueryResults = loadItemsLastQuery()?.results || [];
+    const localQueryResults = loadItemsLastQueryForUser(currentUserUid)?.results || [];
     const localResultByKey = new Map<string, BazaarItemsCharacterResult>();
     for (const result of localQueryResults) {
-      const key = String(result.id || result.url || result.name || "");
+      const key = String(result.id || "");
       if (key) localResultByKey.set(key, result);
     }
     const overrides = readQuestsViewOverrides(currentUserUid);
@@ -305,7 +295,7 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
       const interestRecords = loadItemsInterestRecords(currentUserUid);
       if (interestRecords.length > 0) {
         for (const result of localQueryResults) {
-          const key = String(result.id || result.url || result.name || "");
+          const key = String(result.id || "");
           if (!key) continue;
           if (!isItemsInterestMarked(interestRecords, { id: key, name: result.name, server: result.server })) continue;
           if (!isAuctionStillActive({ auctionEndTs: result.auctionEndTs ?? null }, nowUnixTs)) continue;
@@ -330,7 +320,6 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
     // Deduplicação entre origens (decisão do usuário, mantida da 107ª):
     // personagem também marcado na guia Quests entra UMA vez, como "Item".
     const itemsKeys = new Set(itemsList.map(entry => entry.key));
-    const itemsPairs = new Set(itemsList.map(entry => characterPairKey(entry.character.name, entry.character.server)).filter(Boolean));
 
     // ── Categoria "Personagens Para SW/SG/GB" (fonte da 105ª, intacta) ─────
     const questsList: NextBidEntry[] = [];
@@ -339,7 +328,7 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
       // painel: versão divergente = consulta antiga, interesses descartados).
       const interests = readBazaarInterestsCache(officialCache.version)?.interests || {};
       for (const character of officialCache.characters || []) {
-        const key = String(character.id || character.url || character.name || "");
+        const key = String(character.id || "");
         if (!key) continue;
         const interestUsers = interests[key] || [];
         if (!interestUsers.some(user => user.uid === currentUserUid)) continue;
@@ -347,8 +336,6 @@ export default function NextBidTracker({ currentUserUid, isBoss = false }: { cur
         if (!isAuctionStillActive({ auctionEndTs: character.auctionEndTs ?? null }, nowUnixTs)) continue;
         // Já exibido em "Personagens Com Itens"? Não repete (zero duplicação).
         if (itemsKeys.has(key)) continue;
-        const pairKey = characterPairKey(character.name, character.server);
-        if (pairKey && itemsPairs.has(pairKey)) continue;
         const localResult = localResultByKey.get(key);
         const itemsView = localResult ? itemsViewFromLocalResult(localResult) : itemsViewFromAuction(character);
         questsList.push({

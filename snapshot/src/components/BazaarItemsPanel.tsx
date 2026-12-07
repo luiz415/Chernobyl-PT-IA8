@@ -57,18 +57,11 @@ import {
 } from "../utils/bazaarTime";
 import { openExternalUrl } from "../utils/openExternal";
 import { recordLastBidSnapshot, removeLastBidSnapshot } from "../utils/bazaarLastBids";
-import { syncBazaarItemsWatchMirror, type BazaarItemsWatchRow } from "../services/bazaarTelegramWatchService";
-import { bazaarCharacterKey } from "../utils/bazaarCharacterKey";
+import { syncBazaarItemsWatchMirror, persistQuestsViewItemValue, type BazaarItemsWatchRow } from "../services/bazaarTelegramWatchService";
 
-/**
- * 132ª — CHAVE dos ajustes de Total do modal Detalhes: IDENTIDADE
- * `nome|servidor` (bazaarCharacterKey), com fallback para a chave antiga
- * (id de leilão). O id morre a cada repostagem — chaveado por ele, o ajuste
- * "sumia" quando o personagem voltava em uma NOVA consulta; a identidade o
- * acompanha em novas consultas, reordenações e saídas/retornos.
- */
+/** Ajustes de Total são por usuário e por ID de leilão. */
 function itemsAdjustCharKey(ref: { id?: string; url?: string; name?: string; server?: string }): string {
-  return bazaarCharacterKey(ref?.name, ref?.server) || String(ref?.id || ref?.url || ref?.name || "");
+  return String(ref?.id || "").trim();
 }
 // PERSISTÊNCIA do "Valor Itens (KK)" na lista oficial (`bazaar/current`):
 // ao FINAL de cada consulta de itens, os totais/itens de cada personagem são
@@ -98,7 +91,7 @@ import {
   toggleItemsInterestRecord,
   upgradeItemsInterestRecords,
   carryManualTotalsForward,
-  loadItemsLastQuery,
+  loadItemsLastQueryForUser,
   rememberManualTotalForAuction,
   loadWatchedItemsByServer,
   BAZAAR_WATCHED_ITEMS_UPDATED_EVENT,
@@ -750,7 +743,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     void persistCoinRates(next);
   };
   const [endUntil, setEndUntil] = useState<string>(() => getDefaultBazarEndUntil(timezoneOffsetMinutes));
-  const [lastQuery, setLastQuery] = useState<BazaarItemsLastQuery | null>(() => loadItemsLastQuery());
+  const [lastQuery, setLastQuery] = useState<BazaarItemsLastQuery | null>(() => loadItemsLastQueryForUser(currentUid));
   // "Pesquisar Item" do quadro "Última Consulta": filtro LOCAL e derivado
   // sobre os resultados já obtidos — nunca dispara nova consulta nem altera
   // os dados persistidos (lastQuery/localStorage permanecem intactos).
@@ -931,32 +924,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
   useEffect(() => {
     setDetailTotalsByChar(readItemsDetailTotals(currentUid));
   }, [currentUid]);
-  // 132ª — MIGRAÇÃO única das chaves LEGADAS (id de leilão) para a
-  // IDENTIDADE `nome|servidor`: quando a consulta carregada ainda contém o
-  // leilão da chave antiga, o sub-mapa é movido para a identidade (que
-  // sobrevive às próximas consultas/repostagens). Regrava SOMENTE quando
-  // algo migrou — sem loops e sem escrita ociosa; nada é apagado além da
-  // chave antiga movida.
-  useEffect(() => {
-    if (!lastQuery) return;
-    setDetailTotalsByChar(current => {
-      let changed = false;
-      const next = { ...current };
-      (lastQuery.results || []).forEach(result => {
-        const legacyKey = String(result.id || result.url || result.name || "");
-        const identity = bazaarCharacterKey(result.name, result.server);
-        if (!identity || !legacyKey || legacyKey === identity) return;
-        const legacyEntry = next[legacyKey];
-        if (!legacyEntry) return;
-        if (!next[identity]) next[identity] = legacyEntry;
-        delete next[legacyKey];
-        changed = true;
-      });
-      if (!changed) return current;
-      saveItemsDetailTotals(currentUid, next);
-      return next;
-    });
-  }, [currentUid, lastQuery]);
+  // Chaves antigas por nome permanecem armazenadas, mas nunca são aplicadas.
   // ── Cotação do RC do servidor — edição no modal "Detalhes" ───────────────
   // Edita a MESMA configuração persistente usada pela Lista de Itens
   // (appSettings/global.serverCoinRates), para o servidor do personagem exibido.
@@ -994,6 +962,18 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     else next[charKey] = items;
     setDetailTotalsByChar(next);
     saveItemsDetailTotals(currentUid, next);
+    // A edição explícita também atualiza a fonte por usuário+leilão usada
+    // por ambas as origens do Telegram, sem esperar o espelho defasado.
+    const result = lastQuery?.results.find(row => String(row.id || "") === charKey);
+    if (result && currentUid && isBossUser) {
+      const kk = Object.keys(items).length
+        ? Math.round(((result.matches || []).reduce((sum, match, index) =>
+          sum + (items[detailTotalKeyAt(result.matches, index)] ?? Number(match.totalKk || 0)), 0)
+          + Number(result.goldKk || 0)) * 10) / 10
+        : effectiveTotalKk(result);
+      const rate = rateFor(result.server);
+      void persistQuestsViewItemValue(currentUid, charKey, { kk, rc: rate > 0 ? computeItemRC(rate, kk) : null });
+    }
   };
   /** Aplica o ajuste LOCAL de Total (kk) da linha (vazio = volta ao calculado). */
   const saveDetailTotalEdit = (index: number) => {
@@ -1224,7 +1204,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     if (!lastQuery) return;
     setItemInterests(current => {
       const { records, changed } = upgradeItemsInterestRecords(current, (lastQuery.results || []).map(result => ({
-        id: result.id || result.url || result.name,
+        id: result.id,
         name: result.name,
         server: result.server,
       })));
@@ -1241,7 +1221,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
   useEffect(() => {
     if (!currentUid || !lastQuery) return;
     const characters = (lastQuery.results || []).map(result => ({
-      id: result.id || result.url || result.name,
+      id: result.id,
       name: result.name,
       server: result.server,
       auctionEndTs: result.auctionEndTs ?? null,
@@ -1272,18 +1252,18 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     if (!currentUid || !isBossUser || !lastQuery) return;
     const results = lastQuery.results || [];
     const liveIds = new Set(interestedAuctionIdsFrom(itemInterests, results.map(result => ({
-      id: result.id || result.url || result.name,
+      id: result.id,
       name: result.name,
       server: result.server,
     }))));
     const nowMs = Date.now();
     const rows: BazaarItemsWatchRow[] = results
-      .filter(result => liveIds.has(String(result.id || result.url || result.name || "").trim()))
+      .filter(result => liveIds.has(String(result.id || "").trim()))
       .map(result => {
         const { kk } = rowDisplayTotalsInfo(result);
         const rate = rateFor(result.server);
         return {
-          id: String(result.id || result.url || result.name || "").trim(),
+          id: String(result.id || "").trim(),
           name: String(result.name || ""),
           level: Number(result.level || 0),
           vocation: String(result.vocation || ""),
@@ -1413,8 +1393,8 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * todos os registros com o mesmo id (inclusive legados) — sem duplicação.
    */
   function toggleItemInterest(result: BazaarItemsCharacterResult) {
-    const target = { id: result.id || result.url || result.name, name: result.name, server: result.server };
-    if (!target.id && !(target.name && target.server)) return;
+    const target = { id: result.id, name: result.name, server: result.server };
+    if (!target.id) return;
     // 121ª — "Últimos Bids": o destino do toggle decide o histórico ANTES da
     // gravação (marcado → vai desmarcar; desmarcado → vai marcar). Snapshot
     // SÓ nesta ação explícita (sincronizações/consultas nunca gravam aqui):
@@ -1431,7 +1411,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       const { kk } = rowDisplayTotalsInfo(result);
       const rate = rateFor(result.server);
       recordLastBidSnapshot(currentUid, {
-        auctionKey: String(result.id || result.url || result.name || ""),
+        auctionKey: String(result.id || ""),
         origin: "item",
         name: String(result.name || ""),
         vocation: String(result.vocation || ""),
@@ -1888,7 +1868,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       };
       const results: BazaarItemsCharacterResult[] = [];
       for (const auction of eligible) {
-        const key = auction.id || auction.name || auction.url;
+        const key = auction.id;
         const detail = key ? detailsResponse.details?.[key] : null;
         if (!detail || detail.error || !Array.isArray(detail.matches) || detail.matches.length === 0) continue;
         const { matches, totalKk } = buildCharacterMatches(detail.matches, getServerIndex(String(auction.server || "")));
@@ -1943,7 +1923,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
         // Correções manuais do "Valor Itens (KK)" da consulta anterior são
         // TRANSPORTADAS (núcleo único carryManualTotalsForward): a nova
         // consulta recalcula os totais, mas nunca descarta ajuste local.
-        results: carryManualTotalsForward(results),
+        results: carryManualTotalsForward(results, currentUid),
       };
       saveItemsLastQuery(summary);
       setLastQuery(summary);
@@ -1981,10 +1961,11 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     // Recarrega SEMPRE do storage: quando a gravação partiu deste próprio
     // painel, o conteúdo lido é idêntico ao já em estado (inócuo); quando
     // partiu da etapa integrada das Quests, é a atualização que interessa.
-    const refreshFromStorage = () => setLastQuery(loadItemsLastQuery());
+    const refreshFromStorage = () => setLastQuery(loadItemsLastQueryForUser(currentUid));
+    refreshFromStorage();
     window.addEventListener(BAZAAR_ITEMS_LAST_QUERY_UPDATED_EVENT, refreshFromStorage);
     return () => window.removeEventListener(BAZAAR_ITEMS_LAST_QUERY_UPDATED_EVENT, refreshFromStorage);
-  }, []);
+  }, [currentUid]);
 
   /**
    * ATUALIZAR VALORES — MESMA função/comportamento/lógica das QUESTS
@@ -2078,11 +2059,17 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     // Mapa lateral persistente (ajuste atual): a correção sobrevive a NOVAS
     // consultas — inclusive quando uma consulta intermediária não traz o
     // personagem. Remover aqui remove também das próximas consultas.
-    rememberManualTotalForAuction(auctionKey, manual && manual > 0 ? manual : null);
+    rememberManualTotalForAuction(auctionKey, manual && manual > 0 ? manual : null, currentUid);
+    const edited = lastQuery.results.find(result => String(result.id || "") === auctionKey);
+    if (edited && currentUid && isBossUser) {
+      const value = rowDisplayTotalsInfo({ ...edited, manualTotalKk: manual && manual > 0 ? manual : null }).kk;
+      const rate = rateFor(edited.server);
+      void persistQuestsViewItemValue(currentUid, auctionKey, { kk: value, rc: rate > 0 ? computeItemRC(rate, value) : null });
+    }
     const updated: BazaarItemsLastQuery = {
       ...lastQuery,
       results: lastQuery.results.map(result => {
-        const key = result.id || result.url || result.name;
+        const key = result.id;
         if (key !== auctionKey) return result;
         return { ...result, manualTotalKk: manual && manual > 0 ? manual : null };
       }),
@@ -2139,8 +2126,8 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       saveItemsLastQuery(updated);
       setLastQuery(updated);
       // Mantém o modal aberto já com os números novos do personagem.
-      const detailKey = detailResult.id || detailResult.url || detailResult.name;
-      const refreshed = repricedResults.find(result => (result.id || result.url || result.name) === detailKey);
+      const detailKey = detailResult.id;
+      const refreshed = repricedResults.find(result => (result.id) === detailKey);
       if (refreshed) setDetailResult(refreshed);
     }
     setDetailEdit(null);
@@ -2212,10 +2199,10 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * núcleo). Compartilhado pelo individual e pelo lote (86ª).
    */
   function refreshOpenDetailResult(detail: BazaarItemsCharacterResult) {
-    const stored = loadItemsLastQuery();
+    const stored = loadItemsLastQueryForUser(currentUid);
     if (!stored) return;
-    const detailKey = detail.id || detail.url || detail.name;
-    const refreshed = stored.results.find(r => (r.id || r.url || r.name) === detailKey);
+    const detailKey = detail.id;
+    const refreshed = stored.results.find(r => (r.id) === detailKey);
     if (refreshed) setDetailResult(refreshed);
   }
   function confirmDetailOfficialUpdate() {
@@ -2335,8 +2322,8 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
         setLastQuery(updated);
         // Se o modal Detalhes estiver aberto, mantém os números atualizados.
         if (detailResult) {
-          const detailKey = detailResult.id || detailResult.url || detailResult.name;
-          const refreshed = repriced.find(result => (result.id || result.url || result.name) === detailKey);
+          const detailKey = detailResult.id;
+          const refreshed = repriced.find(result => (result.id) === detailKey);
           if (refreshed) setDetailResult(refreshed);
         }
       }
@@ -2371,8 +2358,8 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       setLastQuery(updated);
       // Modal Detalhes aberto: reflete os números novos sem fechar/reabrir.
       if (detailResult) {
-        const detailKey = detailResult.id || detailResult.url || detailResult.name;
-        const refreshed = repriced.find(result => (result.id || result.url || result.name) === detailKey);
+        const detailKey = detailResult.id;
+        const refreshed = repriced.find(result => (result.id) === detailKey);
         if (refreshed) setDetailResult(refreshed);
       }
     }
@@ -2411,7 +2398,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * ajustes, comportamento idêntico ao anterior.
    */
   function buildResultPurchaseItems(result: BazaarItemsCharacterResult): CharacterBazaarItemsSnapshot {
-    const auctionKey = result.id || result.url || result.name;
+    const auctionKey = result.id;
     const charOverrides: Record<string, number> = detailTotalsByChar[auctionKey] || {};
     const hasLocalTotals = Object.keys(charOverrides).length > 0;
     const matches = result.matches.map((match, index) => {
@@ -2520,7 +2507,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
         if (tableFilters.potentialOperator === "lte" && pct > tableFilters.potentialValue) return false;
       }
       if (tableFilters.onlyMyInterests) {
-        const auctionKey = result.id || result.url || result.name;
+        const auctionKey = result.id;
         if (!isItemsInterestMarked(itemInterests, { id: auctionKey, name: result.name, server: result.server })) return false;
       }
       const auctionEndTs = normalizeAuctionEndTimestamp(result.auctionEndTs ?? null);
@@ -3158,7 +3145,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                 </tr>
               )}
               {filteredResults.map(result => {
-                const auctionKey = result.id || result.url || result.name;
+                const auctionKey = result.id;
                 const copyKey = `res_${auctionKey}`;
                 // "Tenho Interesse" — estado 100% LOCAL (localStorage por uid).
                 // 71ª: bate por id do leilão OU nome+servidor (registro).
@@ -3979,7 +3966,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                   // botão da coluna "Link" da tabela principal (openLink
                   // compartilhado: marca o estado de aberto e usa o navegador
                   // PADRÃO via openExternal — nunca <a target="_blank">).
-                  const detailAuctionKey = detailResult.id || detailResult.url || detailResult.name;
+                  const detailAuctionKey = detailResult.id;
                   const detailLinkState = getLinkState ? getLinkState(detailAuctionKey) : "open";
                   const detailLinkLabel = detailLinkState === "last" ? "Último Aberto" : detailLinkState === "opened" ? "Aberto" : "Abrir leilão";
                   const detailLinkClass = detailLinkState === "last"

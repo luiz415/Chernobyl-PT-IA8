@@ -69,11 +69,7 @@ export interface QuestsItemsDetailView {
 // vivem no localStorage deste dispositivo (chave por usuário) e nunca afetam
 // outros usuários; apenas o TOTAL consolidado é espelhado em
 // `bazaarItemValues/{uid}` ao fechar o modal (alerta do Telegram — 131ª).
-// 132ª: o mapa é indexado pela IDENTIDADE `nome|servidor` do personagem
-// (bazaarCharacterKey) — o id de leilão morre a cada repostagem e fazia a
-// personalização "sumir" quando o personagem voltava em nova consulta. A
-// poda retém entradas de personagens AUSENTES por uma janela de tempo
-// (saída e retorno preservados) e descarta só as ausentes E antigas.
+// Mapa por ID de leilão; entradas legadas por nome permanecem isoladas.
 // A conversão kk → RC usa a MESMA função canônica do aplicativo
 // (computeItemRC: floor(kk ÷ cotação × 1000); cotação = quantos k equivalem
 // a 1000 RC — idêntica à guia Itens).
@@ -141,68 +137,22 @@ export const QUESTS_OVERRIDE_RETENTION_MS = 45 * 24 * 60 * 60 * 1000;
 export const QUESTS_OVERRIDE_MAX = 400;
 
 export interface QuestsOverridesLiveAuction {
-  /** IDENTIDADE `nome|servidor` (bazaarCharacterKey) — vazia é ignorada. */
+  /** ID do leilão atual. */
   identityKey: string;
-  /** Chave LEGADA (id de leilão — getAuctionKey) para a migração única. */
+  /** Campo legado conservado para compatibilidade. */
   legacyKey: string;
 }
 
-/**
- * Reconciliação PURA do mapa de personalizações do modal "Ver" contra a
- * lista carregada — chamada pelo efeito de poda do BazarPanel:
- *   1. identidade VIVA na lista → mantém;
- *   2. chave LEGADA (id de leilão) de leilão ainda listado → MIGRA para a
- *      identidade (sem sobrescrever entrada já existente nela);
- *   3. identidade AUSENTE → retém dentro da janela (carimba as sem data);
- *      chaves legadas de leilões fora da lista não têm como voltar e saem;
- *   4. teto global — acima dele as MAIS ANTIGAS saem primeiro.
- * Devolve `changed: false` quando nada mudou (o chamador não regrava).
- */
+/** Preserva valores antigos sem atribuir registros ambíguos a leilões. */
 export function reconcileQuestsViewOverrides(
   current: QuestsViewOverridesMap,
   liveAuctions: QuestsOverridesLiveAuction[],
   nowMs: number,
 ): { next: QuestsViewOverridesMap; changed: boolean } {
-  const liveIdentityKeys = new Set<string>();
-  const identityByLegacyKey = new Map<string, string>();
-  liveAuctions.forEach(live => {
-    const identity = String(live.identityKey || "");
-    if (!identity) return;
-    liveIdentityKeys.add(identity);
-    const legacyKey = String(live.legacyKey || "");
-    if (legacyKey && legacyKey !== identity) identityByLegacyKey.set(legacyKey, identity);
-  });
-  let changed = false;
-  const next: QuestsViewOverridesMap = {};
-  Object.entries(current).forEach(([key, entry]) => {
-    if (liveIdentityKeys.has(key)) { next[key] = entry; return; }
-    const migratedKey = identityByLegacyKey.get(key);
-    if (migratedKey) {
-      changed = true;
-      if (!next[migratedKey] && !current[migratedKey]) {
-        next[migratedKey] = { ...entry, updatedAtMs: Number(entry.updatedAtMs || 0) || nowMs };
-      }
-      return;
-    }
-    if (key.includes("|")) {
-      const stampedAt = Number(entry.updatedAtMs || 0);
-      if (!stampedAt) {
-        next[key] = { ...entry, updatedAtMs: nowMs };
-        changed = true;
-        return;
-      }
-      if (nowMs - stampedAt <= QUESTS_OVERRIDE_RETENTION_MS) { next[key] = entry; return; }
-    }
-    changed = true; // expirada/legada morta: descarta
-  });
-  const keys = Object.keys(next);
-  if (keys.length > QUESTS_OVERRIDE_MAX) {
-    keys
-      .sort((a, b) => Number(next[a].updatedAtMs || 0) - Number(next[b].updatedAtMs || 0))
-      .slice(0, keys.length - QUESTS_OVERRIDE_MAX)
-      .forEach(key => { delete next[key]; changed = true; });
-  }
-  return { next, changed };
+  // Entradas antigas por nome são ambíguas: conservar sem associar a IDs.
+  // Também não apagar valores de leilões fora da lista atual.
+  void liveAuctions; void nowMs;
+  return { next: current, changed: false };
 }
 
 /**

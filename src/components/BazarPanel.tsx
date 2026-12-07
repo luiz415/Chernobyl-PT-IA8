@@ -28,21 +28,14 @@ import { copyTextToClipboard } from "../utils/clipboard";
 // 105ª: badge "Encerra" e núcleo "Valor Itens/modal Ver" movidos para
 // módulos próprios (fonte única com o modal "Próximo Bid" do rodapé).
 import { AuctionEndBadge, isAuctionStillActive } from "./AuctionEndBadge";
-import { hasRelevantLoot, itemsViewFromAuction, itemsViewFromLocalResult, questsViewAdjustedTotalKk, questsViewItemKey, readQuestsViewOverrides, reconcileQuestsViewOverrides, saveQuestsViewOverrides, type AuctionWithEmbeddedItems, type QuestsItemsDetailView, type QuestsViewOverride, type QuestsViewOverridesMap } from "../utils/bazaarItemsDetailView";
+import { hasRelevantLoot, itemsViewFromAuction, itemsViewFromLocalResult, questsViewAdjustedTotalKk, questsViewItemKey, readQuestsViewOverrides, saveQuestsViewOverrides, type AuctionWithEmbeddedItems, type QuestsItemsDetailView, type QuestsViewOverride, type QuestsViewOverridesMap } from "../utils/bazaarItemsDetailView";
 import { buildPurchaseItemsSnapshot } from "../utils/bazaarPurchaseSnapshot";
 import { persistQuestsViewItemValue } from "../services/bazaarTelegramWatchService";
-import { bazaarCharacterKey } from "../utils/bazaarCharacterKey";
 
-/**
- * 132ª — CHAVE da personalização do modal "Ver": IDENTIDADE `nome|servidor`
- * (estável entre rotações/repostagens), com fallback para a chave antiga
- * (id de leilão) quando nome/servidor faltarem. É a MESMA identidade usada
- * nas entradas de `bazaarItemValues/{uid}` lidas pelo watcher do Telegram.
- */
-function questsOverrideKeyFor(ref: { name?: string; server?: string }, fallbackKey = ""): string {
-  return bazaarCharacterKey(ref?.name, ref?.server) || fallbackKey;
+// Personalização pertence exclusivamente ao leilão, nunca ao personagem.
+function questsOverrideKeyFor(_ref: { name?: string; server?: string }, auctionId = ""): string {
+  return auctionId;
 }
-
 
 import { recordLastBidSnapshot, removeLastBidSnapshot, removeLastBidSnapshotsByAuctionKeys } from "../utils/bazaarLastBids";
 // Reexportação de compatibilidade: o BazaarItemsPanel importa o badge daqui.
@@ -76,7 +69,7 @@ import {
   collectAllWatchKeys,
   getServerWatchedItems,
   carryManualTotalsForward,
-  loadItemsLastQuery,
+  loadItemsLastQueryForUser,
   loadWatchedItemsByServer,
   parseTieredItemName,
   saveItemsLastQuery,
@@ -798,7 +791,7 @@ function normalizeCharacterNameForCompare(name: string | undefined): string {
 }
 
 function getAuctionKey(auction: BazaarAuction): string {
-  return String(auction.id || auction.url || auction.name || "");
+  return String(auction.id || "");
 }
 
 /**
@@ -1685,27 +1678,27 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   //     janela: nova consulta, correção manual, reprecificação, Atualizar);
   //   • "storage" — outra janela/aba gravou a chave.
   // Zero leituras redundantes: nada de reler localStorage a cada render.
-  const [itemsLastQueryForQuests, setItemsLastQueryForQuests] = useState<BazaarItemsLastQuery | null>(() => loadItemsLastQuery());
+  const [itemsLastQueryForQuests, setItemsLastQueryForQuests] = useState<BazaarItemsLastQuery | null>(() => loadItemsLastQueryForUser(currentUser?.uid));
   useEffect(() => {
-    const refresh = () => setItemsLastQueryForQuests(loadItemsLastQuery());
+    const refresh = () => setItemsLastQueryForQuests(loadItemsLastQueryForUser(currentUser?.uid));
     const onStorage = (event: StorageEvent) => {
       if (event.key && event.key !== "rubinot_bazaar_items_last_query") return;
       refresh();
     };
+    refresh();
     window.addEventListener(BAZAAR_ITEMS_LAST_QUERY_UPDATED_EVENT, refresh);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener(BAZAAR_ITEMS_LAST_QUERY_UPDATED_EVENT, refresh);
       window.removeEventListener("storage", onStorage);
     };
-  }, []);
+  }, [currentUser?.uid]);
   // Índice por ID DO LEILÃO (auction.id — o MESMO id nas duas consultas, que
-  // ambas usam como chave primária). Fallback para URL/nome apenas quando um
-  // dos lados não tem id — nunca matching por texto quando há id melhor.
+  // ambas usam como chave primária). Sem ID não há cruzamento.
   const itemsResultByAuctionKey = useMemo(() => {
     const map = new Map<string, BazaarItemsCharacterResult>();
     for (const result of itemsLastQueryForQuests?.results || []) {
-      const key = String(result.id || result.url || result.name || "");
+      const key = String(result.id || "");
       if (key) map.set(key, result);
     }
     return map;
@@ -2122,8 +2115,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   ) {
     const localResult = itemsResultByAuctionKey.get(auctionKey);
     const itemsView = localResult ? itemsViewFromLocalResult(localResult) : itemsViewFromAuction(auction);
-    // 132ª: personalização indexada pela IDENTIDADE do personagem (o id de
-    // leilão continua sendo a chave do resultado local acima e do snapshot).
+    // Personalização e resultado local são indexados pelo ID do leilão.
     const viewOverride = questsViewOverrides[questsOverrideKeyFor(auction, auctionKey)];
     const adjustedTotal = itemsView ? questsViewAdjustedTotalKk(itemsView, viewOverride) : null;
     const coinRate = typeof viewOverride?.coinRateKk === "number" && viewOverride.coinRateKk > 0
@@ -2144,21 +2136,12 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     };
   }
 
-  /**
-   * 131ª — PERSISTÊNCIA CONSOLIDADA do "Valor dos Itens" do modal "Ver":
-   * UMA gravação em `bazaarItemValues/{uid}` ao FECHAR o modal (X, clique
-   * fora ou desmontagem do painel com ele aberto), NUNCA a cada edição. O
-   * serviço deduplica contra o último valor gravado por este dispositivo —
-   * fechar sem mudar nada (ou fechar e desmontar em seguida) custa ZERO
-   * escritas. É este valor (o RC DO PRÓPRIO usuário) que a mensagem do
-   * Telegram usa no campo "Valor dos Itens". O modo demo não persiste.
-   */
+  /** Salva o valor consolidado do usuário e do leilão ao fechar o modal. */
   const flushQuestsItemsDetailValue = () => {
     const view = questsItemsDetailResult;
     const uid = currentUser?.uid || "";
     if (!view || demoMode || !uid) return;
-    // 132ª: entrada chaveada pela IDENTIDADE nome|servidor (o serviço a
-    // calcula) — sobrevive à rotação/repostagem; o backend não apaga mais.
+    // Entrada vinculada exclusivamente ao ID deste leilão.
     const override = questsViewOverrides[questsOverrideKeyFor(view, String(view.auctionKey || ""))];
     const adjusted = questsViewAdjustedTotalKk(view, override);
     // MESMA prioridade de cotação da coluna/snapshot: personalizada do
@@ -2166,7 +2149,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     const coinRate = typeof override?.coinRateKk === "number" && override.coinRateKk > 0
       ? override.coinRateKk
       : getServerCoinRate(readLocalCoinRates(), view.server);
-    void persistQuestsViewItemValue(uid, view.name, view.server, {
+    void persistQuestsViewItemValue(uid, String(view.auctionKey || ""), {
       kk: adjusted.kk,
       rc: coinRate > 0 ? computeItemRC(coinRate, adjusted.kk) : null,
     });
@@ -2208,47 +2191,6 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     persistQuestsViewOverrides(next);
   };
 
-  // DESCARTE AUTOMÁTICO (132ª — poda com MIGRAÇÃO e RETENÇÃO):
-  //   • MIGRAÇÃO única: entradas legadas chaveadas por ID DE LEILÃO são
-  //     re-chaveadas para a IDENTIDADE `nome|servidor` quando o leilão ainda
-  //     está na lista (o id identifica o personagem uma última vez);
-  //   • RETENÇÃO: personagem AUSENTE da lista NÃO perde mais a
-  //     personalização na hora — a entrada permanece pela janela de
-  //     QUESTS_OVERRIDE_RETENTION_MS e é reencontrada quando ele volta
-  //     (repostagens ganham id novo, a identidade é a mesma); só expira
-  //     quem está ausente E sem edição dentro da janela;
-  //   • TETO: as mais antigas saem primeiro acima de QUESTS_OVERRIDE_MAX
-  //     entradas — o mapa nunca cresce sem limite.
-  //
-  // CORREÇÃO (perda de personalizações): a poda SÓ pode rodar depois que o
-  // efeito de hidratação do mount definiu a lista REALMENTE atual. O estado
-  // `result` nasce de `readBazarCache()` (última consulta LOCAL do
-  // dispositivo, possivelmente defasada da lista oficial sincronizada) e o
-  // efeito de hidratação — declarado DEPOIS deste — é quem a substitui pela
-  // lista oficial (`readOfficialBazaarCache()`), a mesma exibida na tabela e
-  // sobre a qual o usuário editou. Sem o gate `bazaarListHydratedRef`, a
-  // poda rodava no primeiro ciclo contra a lista defasada e mexia nos
-  // overrides dos personagens da lista atual a cada reinício/remontagem.
-  // Também não depende de `questsViewOverrides` (leria snapshot do closure a
-  // cada edição): o mapa atual vem de um ref espelho e o efeito dispara
-  // apenas quando a LISTA muda — o único evento que altera chaves.
-  const bazaarListHydratedRef = useRef(false);
-  const questsViewOverridesRef = useRef(questsViewOverrides);
-  questsViewOverridesRef.current = questsViewOverrides;
-  useEffect(() => {
-    if (demoMode) return;
-    if (!bazaarListHydratedRef.current) return;
-    const auctions = result?.auctions || [];
-    if (auctions.length === 0) return;
-    const { next, changed } = reconcileQuestsViewOverrides(
-      questsViewOverridesRef.current,
-      auctions.map(a => ({ identityKey: questsOverrideKeyFor(a), legacyKey: getAuctionKey(a) })),
-      Date.now(),
-    );
-    if (changed) persistQuestsViewOverrides(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result?.auctions, demoMode]);
-
   // Abertura do modal: inicializa os textos de edição a partir da
   // personalização salva (ou dos valores automáticos da consulta).
   useEffect(() => {
@@ -2289,12 +2231,6 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
   }, [currentUser?.uid]);
 
   useEffect(() => {
-    // Hidratação inicial concluída a partir daqui: a poda das
-    // personalizações do modal "Ver" (gate `bazaarListHydratedRef`) fica
-    // liberada SOMENTE após este efeito — os `setResult` abaixo disparam o
-    // re-render que a executa já contra a lista correta (oficial quando
-    // existir), nunca contra o cache local defasado do estado inicial.
-    bazaarListHydratedRef.current = true;
     // MODO DEMO: alimenta a lista com os leilões fictícios do tutorial e
     // ignora os caches reais — nada é lido nem sobrescrito. A metadata
     // fictícia (version "demo") faz o quadro "Última Consulta" e os botões
@@ -3544,7 +3480,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
             // preenchidas logo abaixo a partir do MESMO payload — nunca
             // critério de exclusão).
             for (const auction of itemsStepAuctions) {
-              const key = auction.id || auction.name || auction.url;
+              const key = auction.id;
               const detail = key ? itemsResponse.details?.[key] : null;
               if (!detail || detail.error) continue;
               const { matches, totalKk } = buildCharacterMatches(
@@ -3614,7 +3550,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
               // MESMO núcleo da guia Itens: correções manuais do "Valor
               // Itens (KK)" da consulta anterior seguem na nova (o espelho
               // publicado continua 100% calculado — ver abaixo).
-              results: carryManualTotalsForward(itemsResults),
+              results: carryManualTotalsForward(itemsResults, currentUser?.uid),
             };
             saveItemsLastQuery(itemsSummary);
 
@@ -5566,8 +5502,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
           personagem continuar na lista atual e descartadas quando ele sai. */}
       {questsItemsDetailResult && (() => {
         const view = questsItemsDetailResult;
-        // 132ª: a personalização é indexada pela IDENTIDADE do personagem
-        // (nome|servidor) — sobrevive a novas consultas e repostagens.
+        // Personalização exclusiva deste leilão.
         const viewKey = questsOverrideKeyFor(view, view.auctionKey || "");
         const coinParsed = parseQuestsViewNumber(questsViewInputs.coin);
         const viewCoinRate = coinParsed !== null && coinParsed > 0 ? coinParsed : 0;

@@ -7,7 +7,8 @@ import {
   DEFAULT_TIMEZONE_OFFSET_MINUTES,
   DEFAULT_ENDING_ID_PREFIX,
   ITEMS_ENDING_ID_PREFIX,
-  bazaarCharacterValueKey,
+  auctionItemValue,
+  trustedItemsWatchRows,
   buildTelegramEndingMessage,
   endingDocMarkerId,
   FINAL_COUNTDOWN_MESSAGE,
@@ -55,7 +56,7 @@ if (getApps().length === 0) {
 //   • QUESTS (lista oficial): interesses do agregado `bazaarInterests/current`
 //     cruzados com `bazaar/current` (quests embutidas na publicação). O RC:
 //     1º o PERSONALIZADO de `bazaarItemValues/{uid}` (modal "Ver"; entrada
-//     por IDENTIDADE `nome|servidor` — sobrevive à repostagem), 2º FALLBACK
+//     por ID de leilão), 2º FALLBACK
 //     com o total CALCULADO embutido (itemsTotalKk) × cotação global do
 //     servidor — leituras SÓ para quem tem envio devido neste tick (132ª).
 //   • ITENS ("Personagens com Itens", EXCLUSIVO DO BOSS): espelho por dono em
@@ -410,12 +411,9 @@ export const bazaarEndingWatch = onSchedule(
       ? interestedUidsFromByAuction(interestsData.byAuction)
       : {};
     const bazaarData = record(bazaarSnap.exists ? bazaarSnap.data() : undefined);
-    // Interesses de outra versão da lista são resíduo de rotação em curso —
-    // nunca cruzar versões (o id de leilão só tem sentido dentro da versão).
-    const listVersion = String(bazaarData.version || "");
-    const interestsVersion = String(interestsData.bazaarVersion || "");
-    const questsActive = bazaarSnap.exists && !!listVersion && listVersion === interestsVersion
-      && Object.keys(interestedUidsByAuction).length > 0;
+    // Cruzamento por ID com a lista vigente, como /bids; a versão do
+    // agregado pode estar defasada sem invalidar interesses por ID.
+    const questsActive = bazaarSnap.exists && Object.keys(interestedUidsByAuction).length > 0;
     const allCharacters = questsActive && Array.isArray(bazaarData.characters)
       ? (bazaarData.characters as unknown[]).map(toWatchCharacter)
       : [];
@@ -430,7 +428,7 @@ export const bazaarEndingWatch = onSchedule(
     itemsWatchSnap.docs.forEach(docSnap => {
       const ownerUid = String(docSnap.id || "").trim();
       if (!ownerUid) return;
-      const rows = (Array.isArray(record(docSnap.data()).rows) ? (record(docSnap.data()).rows as unknown[]) : [])
+      const rows = trustedItemsWatchRows(record(docSnap.data()))
         .map(toWatchCharacter)
         .filter(row => isItemsRowCandidate(row, nowMs));
       if (rows.length > 0) itemsMirrors.push({ ownerUid, rows });
@@ -574,18 +572,8 @@ export const bazaarEndingWatch = onSchedule(
     // um tick sem planos normais ainda pode ter contagens a disparar.
     if (notificationPlans.length === 0 && telegramPlans.length === 0 && countdownPlans.length === 0) return;
 
-    // 5. "Valor dos Itens" (RC) — ordem exigida (132ª, estendida ao canal de
-    //    ITENS na 138ª): 1º o valor PERSONALIZADO e MAIS ATUALIZADO do
-    //    PRÓPRIO destinatário (bazaarItemValues, entrada por IDENTIDADE
-    //    `nome|servidor` — sobrevive à repostagem; o id legado continua
-    //    aceito na transição); 2º FALLBACK calculado:
-    //      • quests: itemsTotalKk embutido na lista × cotação global;
-    //      • itens: RC já resolvido no espelho do painel (pode estar
-    //        DEFASADO em relação ao modal "Ver" — por isso o personalizado
-    //        passa na frente; sem personalização, ele permanece válido).
-    //    Zero personalizado é VALOR VÁLIDO (≠ ausência). Leituras SÓ quando
-    //    há envio devido neste tick: docs de valores dos destinatários + 1
-    //    doc de cotações.
+    // Valor do destinatário pelo ID exato; se ausente, usar somente o
+    // total calculado da mesma linha. Legados por nome são ignorados.
     const valueUids = Array.from(new Set(telegramPlans.map(plan => plan.userId)));
     if (valueUids.length > 0) {
       const [valueSnaps, settingsSnap] = await Promise.all([
@@ -603,13 +591,7 @@ export const bazaarEndingWatch = onSchedule(
       const questPlanSet = new Set(questsPlan.telegramPlans);
       telegramPlans = telegramPlans.map(plan => {
         const values = valuesByUid[plan.userId];
-        const identityKey = bazaarCharacterValueKey(plan.name, plan.server);
-        // Identidade primeiro; id de leilão depois (entradas gravadas pela
-        // versão anterior, ainda válidas enquanto o leilão não rotaciona).
-        const rawEntry = (identityKey && values?.[identityKey]) || values?.[plan.auctionId];
-        const personalized = rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
-          ? (rawEntry as { kk?: unknown; rc?: unknown })
-          : null;
+        const personalized = auctionItemValue(values, plan.auctionId);
         if (questPlanSet.has(plan)) {
           const character = candidateById.get(plan.auctionId);
           const fallbackTotalKk = character

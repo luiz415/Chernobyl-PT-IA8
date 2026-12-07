@@ -1068,7 +1068,7 @@ function registerBazaarNewMethod(deps) {
         }
 
         const auction = list[index];
-        const key = auction?.id || auction?.name || auction?.url;
+        const key = auction?.id;
         if (!key) continue;
 
         const outcome = await fetchOneByApi(page, auction, quests, questSource);
@@ -1196,7 +1196,7 @@ function registerBazaarNewMethod(deps) {
         // motivo da inconclusão (classificação final honesta).
         const pendingByKey = new Map();
         for (const auction of unresolved) {
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           if (!key || details[key]) continue;
           const partial = jsonPartialByKey[key] || { soulwarCompleted: null, sanguineCompleted: null, cryptCompleted: null, reason: 'QUESTS_INCONCLUSIVAS_NO_JSON' };
           pendingByKey.set(key, {
@@ -1395,11 +1395,11 @@ function registerBazaarNewMethod(deps) {
       const failedCount = Math.max(0, list.length - analyzedCount);
       const failedCharacterList = list
         .filter(auction => {
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           return key && details[key] && details[key].error;
         })
         .map(auction => {
-          const key = auction?.id || auction?.name || auction?.url;
+          const key = auction?.id;
           return {
             id: String(auction?.id || ''),
             name: String(auction?.name || ''),

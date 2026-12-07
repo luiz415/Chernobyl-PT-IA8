@@ -49,9 +49,9 @@ interface AuctionLike {
 
 const OVERLAY_STORAGE_KEY = "rubinot_bazaar_value_overlay";
 
-/** MESMA identidade usada pelo painel (getAuctionKey): id → url → name. */
+/** Mesma identidade usada pelo painel: somente o ID do leilão. */
 export function bazaarValueAuctionKey(auction: AuctionLike): string {
-  return String(auction?.id || auction?.url || auction?.name || "");
+  return String(auction?.id || "");
 }
 
 /**

@@ -5,7 +5,8 @@ import { onRequest } from "firebase-functions/v2/https";
 import {
   advancePendingImport,
   applyPurchaseCallback,
-  bazaarCharacterValueKey,
+  auctionItemValue,
+  trustedItemsWatchRows,
   beginPendingImport,
   bidsLinkRequiredMessage,
   buildBidsMessages,
@@ -503,7 +504,7 @@ async function handlePurchaseCallback(command: ParsedTelegramCommand, nowMs: num
 //     usuário (keyed por uid; impossível ler o de outro trocando parâmetro,
 //     o uid vem do vínculo autenticado, nunca do comando);
 //   • Valor dos Itens: `bazaarItemValues/{uid}` (personalizado do PRÓPRIO
-//     usuário, entrada por identidade nome|servidor) → fallback com o total
+//     usuário, entrada por ID do leilão) → fallback com o total
 //     CALCULADO embutido na lista × cotação global — ordem idêntica à das
 //     notificações (resolveItemsValueRc).
 // CUSTO: 4 leituras pontuais fixas + 2 condicionais (valores/cotações, só
@@ -547,9 +548,7 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
   });
 
   // ── Origem ITENS: espelho do próprio uid (RC resolvido por linha) ───────
-  let itemsRows = (Array.isArray(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined).rows)
-    ? (asRec(itemsWatchSnap.data()).rows as unknown[])
-    : [])
+  let itemsRows = trustedItemsWatchRows(asRec(itemsWatchSnap.exists ? itemsWatchSnap.data() : undefined))
     .map(toWatchCharacter)
     .filter(row => row.id && normalizeEndingMs(row.auctionEndTs) > nowMs);
 
@@ -569,7 +568,7 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
 
   // ── Valor dos Itens (138ª: personalizado vale para AS DUAS origens) ─────
   // 1º o personalizado MAIS ATUALIZADO do próprio usuário (bazaarItemValues,
-  // identidade nome|servidor; zero = valor válido); 2º fallback — quests:
+  // ID do leilão; zero = valor válido); 2º fallback — quests:
   // itemsTotalKk × cotação global; itens: RC do espelho (nunca substituído
   // por valor mais antigo/nulo). Leituras condicionais: só com candidatos.
   const questValueByAuction = new Map<string, number | null>();
@@ -583,27 +582,21 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
     const coinRates = sanitizeServerCoinRates(
       settingsSnap.exists ? asRec(settingsSnap.data()).serverCoinRates : undefined,
     );
-    const personalizedOf = (name: string, server: string, auctionId: string) => {
-      const identityKey = bazaarCharacterValueKey(name, server);
-      const rawEntry = (identityKey && values[identityKey]) || values[auctionId];
-      return rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)
-        ? (rawEntry as { kk?: unknown; rc?: unknown })
-        : null;
-    };
+    const personalizedOf = (auctionId: string) => auctionItemValue(values, auctionId);
     questCharacters.forEach(character => {
       const fallbackTotalKk = typeof character.itemsTotalKk === "number"
         && hasRelevantLootCore(Number(character.itemsMatchesCount || 0), Number(character.itemsGoldKk || 0))
         ? character.itemsTotalKk
         : null;
       questValueByAuction.set(character.id, resolveItemsValueRc({
-        personalized: personalizedOf(character.name, character.server, character.id),
+        personalized: personalizedOf(character.id),
         fallbackTotalKk,
         coinRate: serverCoinRateOf(coinRates, character.server),
       }));
     });
     itemsRows.forEach(row => {
       const personalizedRc = resolveItemsValueRc({
-        personalized: personalizedOf(row.name, row.server, row.id),
+        personalized: personalizedOf(row.id),
         fallbackTotalKk: null,
         coinRate: serverCoinRateOf(coinRates, row.server),
       });
