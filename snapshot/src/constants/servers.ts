@@ -20,6 +20,11 @@
  * exatamente esta mesma sequência.
  */
 export const OFFICIAL_SERVERS = [
+  "Asterian 1",
+  "Asterian 2",
+  "Asterian 3",
+  "Asterian 4",
+  "Asterian 5",
   "Auroria",
   "Belaria",
   "Bellum",      // recebeu Spectrum
@@ -67,6 +72,11 @@ export interface OfficialServerMeta {
 
 /** Catálogo oficial: tipo de PVP e transferência de CADA servidor. */
 export const SERVER_META: Readonly<Record<string, OfficialServerMeta>> = {
+  "Asterian 1": { pvpType: "Non PVP", transferOpen: false },
+  "Asterian 2": { pvpType: "Non PVP", transferOpen: false },
+  "Asterian 3": { pvpType: "Non PVP", transferOpen: false },
+  "Asterian 4": { pvpType: "Non PVP", transferOpen: false },
+  "Asterian 5": { pvpType: "Non PVP", transferOpen: false },
   "Auroria":   { pvpType: "Open PVP",  transferOpen: true },
   "Belaria":   { pvpType: "Open PVP",  transferOpen: true },
   "Bellum":    { pvpType: "Retro PVP", transferOpen: true },
@@ -122,6 +132,13 @@ export const SERVER_OPTIONS: string[] = [...OFFICIAL_SERVERS];
  * As chaves são comparadas em minúsculas e sem espaços nas pontas.
  */
 const LEGACY_SERVER_ALIASES: Record<string, OfficialServer> = {
+  // Nomes recebidos da fonte oficial do Bazaar.
+  "asterian i": "Asterian 1",
+  "asterian ii": "Asterian 2",
+  "asterian iii": "Asterian 3",
+  "asterian iv": "Asterian 4",
+  "asterian v": "Asterian 5",
+
   // ── Grimoria — variações de numeração (pré-merge) ────────────────────────
   // Precisam continuar aqui: um registro salvo como "Grimoria 1" tem de chegar
   // a Drakaria, e "Grimoria 2" a Malveria. Cada numeral é mapeado

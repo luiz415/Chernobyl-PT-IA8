@@ -115,7 +115,7 @@ import {
 } from "../utils/bazaarWatchedItems";
 // Fonte ÚNICA de servidores (mesma lista/normalização do restante do app):
 // as Listas de Itens agora são POR SERVIDOR, chaveadas pelo nome oficial.
-import { SERVER_OPTIONS } from "../constants/servers";
+import { SERVER_OPTIONS, normalizeServerName } from "../constants/servers";
 import { ServerSelectOptions } from "./ServerIdentity";
 // COTAÇÃO DO RC POR SERVIDOR — fonte única GLOBAL da conversão kk → RC
 // (persistida em appSettings/global.serverCoinRates + espelho local; a
@@ -1884,7 +1884,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
           url: String(auction.url || ""),
           level: Number(auction.level || 0),
           vocation: String(auction.vocation || ""),
-          server: String(auction.server || ""),
+          server: normalizeServerName(auction.server),
           matches,
           totalKk: Math.round((totalKk + goldKk) * 100) / 100,
           ...(goldKk > 0 ? { goldKk } : {}),
@@ -2470,7 +2470,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
       // "Ocultar encerrados" — MESMA regra das quests (carência de 5 min).
       if (hideEndedResults && !isAuctionVisibleWithEndedGrace(result, currentUnixTs)) return false;
       if (tableFilters.name.trim() && !result.name.toLowerCase().includes(tableFilters.name.trim().toLowerCase())) return false;
-      if (tableFilters.servers.length > 0 && !tableFilters.servers.includes(result.server)) return false;
+      if (tableFilters.servers.length > 0 && !tableFilters.servers.some(server => normalizeServerName(server) === normalizeServerName(result.server))) return false;
       const bid = Number(result.bid || 0);
       if (tableFilters.bidValue !== null) {
         if (tableFilters.bidOperator === "gte" && bid < tableFilters.bidValue) return false;

@@ -46,6 +46,7 @@
 // dispositivo (o fuso do aparelho não muda a partição).
 // ============================================================================
 
+import { normalizeServerName } from "../constants/servers";
 import type { ItemsCharacterSkills, RawItemMatch } from "./bazaarWatchedItems";
 
 // ── Janela e fronteiras ─────────────────────────────────────────────────────
@@ -550,7 +551,8 @@ export function computeStatsFromMetricDocs(
   for (const docData of docs) {
     if (docData.legacy) continue; // formato antigo: fora das estatísticas
     if (filters.months.length > 0 && !filters.months.includes(docData.ym)) continue;
-    if (filters.servers.length > 0 && !filters.servers.includes(docData.server)) continue;
+    const server = normalizeServerName(docData.server);
+    if (filters.servers.length > 0 && !filters.servers.some(value => normalizeServerName(value) === server)) continue;
     for (const tuple of Object.values(docData.auctions || {})) {
       if (!tupleMatchesFilters(tuple, filters, skillDefs)) continue;
 
@@ -582,7 +584,7 @@ export function computeStatsFromMetricDocs(
       }
 
       byVocation.set(tuple.v, (byVocation.get(tuple.v) || 0) + 1);
-      byServer.set(docData.server, (byServer.get(docData.server) || 0) + 1);
+      byServer.set(server, (byServer.get(server) || 0) + 1);
       const month = byMonth.get(docData.ym) || { count: 0, bidSum: 0 };
       month.count += 1;
       month.bidSum += price; // evolução mensal segue a MESMA medida de preço

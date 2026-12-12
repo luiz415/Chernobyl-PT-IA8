@@ -1,3 +1,4 @@
+import { normalizeServerName } from "../constants/servers";
 // ============================================================================
 // ESTATÍSTICAS DO BAZAAR — interface ANALÍTICA do histórico oficial
 // ----------------------------------------------------------------------------
@@ -319,7 +320,7 @@ export default function BazaarStatsPanel({ isBossUser, isElectron, isOtherQueryR
   );
   const serverOptions = useMemo(() => {
     const set = new Set<string>();
-    for (const meta of Object.values(syncState?.months || {})) for (const server of meta.servers || []) set.add(server);
+    for (const meta of Object.values(syncState?.months || {})) for (const server of meta.servers || []) set.add(normalizeServerName(server));
     return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [syncState]);
   // Filtro de vocação AGRUPADO (ajuste atual): SOMENTE as cinco vocações

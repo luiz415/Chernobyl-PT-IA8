@@ -436,6 +436,17 @@ export interface WatchCharacter {
 // watcher de notificações E pelo comando /bids (mesmas regras, zero
 // duplicação).
 
+// O backend é compilado separadamente do cliente; mantém apenas os aliases
+// externos necessários aqui, sem alterar os nomes armazenados no Firestore.
+function normalizeBazaarServer(value: unknown): string {
+  const server = String(value || "").trim();
+  const match = /^asterian\s+(i|ii|iii|iv|v|[1-5])$/i.exec(server);
+  if (!match) return server;
+  const numerals: Record<string, string> = { i: "1", ii: "2", iii: "3", iv: "4", v: "5" };
+  const number = match[1].toLowerCase();
+  return `Asterian ${numerals[number] || number}`;
+}
+
 /** true/false/null preservados; qualquer outra coisa → undefined ("—"). */
 export function toQuestState(value: unknown): QuestState {
   if (value === true || value === false || value === null) return value;
@@ -449,7 +460,7 @@ export function toWatchCharacter(raw: unknown): WatchCharacter {
     name: String(data.name || ""),
     level: Number(data.level || 0),
     vocation: String(data.vocation || ""),
-    server: String(data.server || ""),
+    server: normalizeBazaarServer(data.server),
     auctionEndTs: data.auctionEndTs === null || data.auctionEndTs === undefined
       ? null
       : Number(data.auctionEndTs),
@@ -506,14 +517,14 @@ export function sanitizeServerCoinRates(raw: unknown): Record<string, number> {
   const clean: Record<string, number> = {};
   Object.entries(asRecord(raw)).forEach(([key, value]) => {
     const rate = Number(value);
-    const normalized = String(key || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const normalized = normalizeBazaarServer(key).replace(/\s+/g, " ").trim().toLowerCase();
     if (normalized && Number.isFinite(rate) && rate > 0) clean[normalized] = rate;
   });
   return clean;
 }
 
 export function serverCoinRateOf(rates: Record<string, number>, server: string): number {
-  const key = String(server || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const key = normalizeBazaarServer(server).replace(/\s+/g, " ").trim().toLowerCase();
   const rate = key ? rates[key] : undefined;
   return Number.isFinite(rate) && (rate as number) > 0 ? (rate as number) : 0;
 }

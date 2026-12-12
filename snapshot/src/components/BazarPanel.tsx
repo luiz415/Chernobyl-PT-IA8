@@ -2769,7 +2769,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     const filtered = baseFilteredAuctions.filter(auction => {
       if (tableFilters.name.trim() && !auction.name.toLowerCase().includes(tableFilters.name.trim().toLowerCase())) return false;
       if (tableFilters.vocations.length > 0 && !tableFilters.vocations.includes(auction.vocation)) return false;
-      if (tableFilters.servers.length > 0 && !tableFilters.servers.includes(auction.server)) return false;
+      if (tableFilters.servers.length > 0 && !tableFilters.servers.some(server => normalizeServerName(server) === normalizeServerName(auction.server))) return false;
       if (tableFilters.levelValue !== null) {
         if (tableFilters.levelOperator === "gte" && auction.level < tableFilters.levelValue) return false;
         if (tableFilters.levelOperator === "lte" && auction.level > tableFilters.levelValue) return false;
@@ -2860,7 +2860,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
 
     return list.filter(auction => {
       if (!isAuctionStillActive(auction, nowUnixTs)) return false;
-      if (filters.serverSelectionMode === "custom" && !filters.selectedServers.includes(auction.server)) return false;
+      if (filters.serverSelectionMode === "custom" && !filters.selectedServers.some(server => normalizeServerName(server) === normalizeServerName(auction.server))) return false;
       const vocRule = filters.vocationLevels[auction.vocation];
       if (!vocRule) return false;
       const minLv = parseInt(vocRule.min, 10);

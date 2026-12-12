@@ -1159,7 +1159,7 @@ export function saveItemsCoinRate(rate: number): void {
 export function loadItemsLastQuery(): BazaarItemsLastQuery | null {
   const raw = loadUIState<BazaarItemsLastQuery | null>(BAZAAR_ITEMS_LAST_QUERY_KEY, null);
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.results)) return null;
-  return raw;
+  return { ...raw, results: raw.results.map(result => ({ ...result, server: normalizeServerName(result.server) })) };
 }
 
 export function saveItemsLastQuery(query: BazaarItemsLastQuery): void {

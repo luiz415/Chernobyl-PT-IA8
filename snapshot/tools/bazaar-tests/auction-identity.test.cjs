@@ -22,7 +22,8 @@ const watched = loadTS('src/utils/bazaarWatchedItems.ts', {
   '../constants/servers':{OFFICIAL_SERVERS:[], normalizeServerName:x=>x, serverKey:x=>x},
   './expectedProfit':{EXPECTED_ALL_ITEMS:[]},
 });
-const stats = loadTS('src/utils/bazaarHistoryStats.ts');
+const servers = loadTS('src/constants/servers.ts');
+const stats = loadTS('src/utils/bazaarHistoryStats.ts', {'../constants/servers': servers});
 const last = loadTS('src/utils/bazaarLastBids.ts', {'../storage':storage,'./bazaarWatchedItems':watched});
 const detail = loadTS('src/utils/bazaarItemsDetailView.ts', {'../storage':storage,'./bazaarWatchedItems':watched});
 const now = 1770000000000;
