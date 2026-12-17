@@ -2087,7 +2087,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * derivam normalmente do novo valor). Outros servidores não mudam.
    */
   function saveDetailEdit() {
-    if (!detailResult || !detailEdit) return;
+    if (!isBossUser || !detailResult || !detailEdit) return;
     const match = detailResult.matches[detailEdit.matchIndex];
     if (!match) { setDetailEdit(null); return; }
     const valueKk = parseDecimalKk(detailEdit.value);
