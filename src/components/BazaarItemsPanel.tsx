@@ -2093,43 +2093,20 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
     const valueKk = parseDecimalKk(detailEdit.value);
     if (valueKk === null) { setDetailEditError("Informe o valor em kk (maior que zero, com no máximo 1 casa decimal — ex.: 1,5)."); return; }
 
-    const server = String(detailResult.server || "");
-    const serverKey = canonicalServerKey(server);
-    const nameKey = normalizeWatchedItemName(match.watchedName);
-    const now = Date.now();
-
-    // 1) Fonte oficial: a Lista de Itens DO SERVIDOR do personagem. Item já
-    //    listado tem o valor atualizado (data só muda se o valor mudou);
-    //    item ainda sem preço neste servidor é ADICIONADO à lista dele.
-    const serverItems = getServerWatchedItems(watchedByServer, serverKey);
-    const existingIndex = serverItems.findIndex(item => normalizeWatchedItemName(item.name) === nameKey);
-    let nextServerItems: WatchedItem[];
-    if (existingIndex >= 0) {
-      nextServerItems = serverItems.map((item, index) => {
-        if (index !== existingIndex) return item;
-        const valueChanged = item.valueKk !== valueKk;
-        return { ...item, valueKk, updatedAtMs: valueChanged ? now : item.updatedAtMs };
-      });
-    } else {
-      nextServerItems = [
-        ...serverItems,
-        { id: `wi_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`, name: match.watchedName, valueKk, updatedAtMs: now },
-      ];
+    // Mesmo núcleo usado pelos outros modais: não regrava se o valor já
+    // estiver vigente e atualiza somente o servidor do personagem.
+    const result = applyOfficialWatchedItemUpdate({
+      scope: "server",
+      server: detailResult.server,
+      itemName: match.watchedName,
+      valueKk,
+      serverUniverse: SERVER_OPTIONS,
+    });
+    if (!result.ok) {
+      setDetailEditError(result.error || "Falha ao atualizar o valor base.");
+      return;
     }
-    persistServerItems(serverKey, nextServerItems);
-
-    // 2) Reprecifica a última consulta SOMENTE para personagens deste
-    //    servidor (correções manuais de KK permanecem intactas).
-    if (lastQuery) {
-      const repricedResults = repriceQueryResultsForServerItem(lastQuery.results, serverKey, match.watchedName, valueKk);
-      const updated: BazaarItemsLastQuery = { ...lastQuery, results: repricedResults };
-      saveItemsLastQuery(updated);
-      setLastQuery(updated);
-      // Mantém o modal aberto já com os números novos do personagem.
-      const detailKey = detailResult.id;
-      const refreshed = repricedResults.find(result => (result.id) === detailKey);
-      if (refreshed) setDetailResult(refreshed);
-    }
+    refreshOpenDetailResult(detailResult);
     setDetailEdit(null);
     setDetailEditError(null);
   }
