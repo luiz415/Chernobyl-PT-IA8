@@ -4031,17 +4031,9 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                                   className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${detailBulkConfirm === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
                                   title={bulkEligible > 0 ? `EM LOTE — atualizar em todos os servidores: gravar o valor base dos ${bulkEligible} item(ns) deste personagem na Lista de Itens de TODOS os servidores (cria o item onde ainda não existir). Itens de outros personagens não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
                                 >
-                                  <Globe size={9} className="flex-shrink-0" /> Todos
+                                  <Globe size={9} className="flex-shrink-0" /> Todos Servs
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={bulkEligible === 0 || detailApplyBusy}
-                                  onClick={() => { setDetailApply(null); setDetailBulkConfirm(prev => (prev === "server" ? null : "server")); }}
-                                  className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${detailBulkConfirm === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                  title={bulkEligible > 0 ? `EM LOTE — atualizar neste servidor: gravar o valor base dos ${bulkEligible} item(ns) deste personagem SOMENTE na Lista de Itens de ${detailResult.server} — demais servidores e itens de outros personagens não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
-                                >
-                                  <RefreshCw size={9} className="flex-shrink-0" /> Servidor
-                                </button>
+
                               </span>
                             ))}
                           </span>
@@ -4152,13 +4144,17 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                             somente ele — que o botão "Atualizar" propaga.
                             Enter salva, Esc cancela. */}
                         {isEditingMatch ? (
-                          <span className="inline-flex items-center justify-end gap-1">
+                          <span data-detail-base-controls className="inline-flex items-center justify-end gap-1">
                             <input
                               type="text"
                               inputMode="numeric"
                               autoFocus
                               value={detailEdit.value}
                               onChange={event => { setDetailEdit(prev => (prev ? { ...prev, value: sanitizeDecimalKk(event.target.value) } : prev)); setDetailEditError(null); }}
+                              onBlur={event => {
+                                if (event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-detail-base-controls]")) return;
+                                saveDetailEdit();
+                              }}
                               onKeyDown={event => {
                                 if (event.key === "Enter") { event.preventDefault(); saveDetailEdit(); }
                                 if (event.key === "Escape") { event.preventDefault(); setDetailEdit(null); setDetailEditError(null); }
@@ -4301,9 +4297,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                             <span className="max-w-[90px] truncate">{applyDone.message}</span>
                           </span>
                         ) : (
-                          /* flex-wrap (77ª): sem espaço, "Servidor" desce
-                             para a linha de baixo em vez de alargar a
-                             coluna e cortar o restante da tabela. */
+                          /* Ação explícita para todos os servidores. */
                           <span className="flex flex-wrap items-center justify-center gap-1">
                             <button
                               type="button"
@@ -4312,17 +4306,9 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
                               className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${isConfirmingApply?.scope === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
                               title={`Atualizar em todos os servidores: gravar ${formatKkValue(rowBaseValueKk, "kk")} como valor base de "${match.watchedName}" na Lista de Itens de TODOS os servidores (cria o item onde ainda não existir).`}
                             >
-                              <Globe size={9} className="flex-shrink-0" /> Todos
+                              <Globe size={9} className="flex-shrink-0" /> Todos Servs
                             </button>
-                            <button
-                              type="button"
-                              disabled={detailApplyBusy}
-                              onClick={() => setDetailApply(prev => (prev?.matchIndex === index && prev.scope === "server" ? null : { matchIndex: index, scope: "server" }))}
-                              className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${isConfirmingApply?.scope === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                              title={`Atualizar neste servidor: gravar ${formatKkValue(rowBaseValueKk, "kk")} como valor base de "${match.watchedName}" SOMENTE na lista de ${detailResult.server} — os demais servidores não são alterados (recria o item se ele tiver sido removido desta lista).`}
-                            >
-                              <RefreshCw size={9} className="flex-shrink-0" /> Servidor
-                            </button>
+
                           </span>
                         )}
                       </td>

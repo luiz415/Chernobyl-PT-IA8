@@ -6,10 +6,8 @@
 // Bazaar → Itens (`Character.bazaarItems`) — os MESMOS dados da consulta de
 // origem, sem nenhuma nova consulta ao Bazaar nem leitura do Firestore.
 //
-// VISUAL: espelho do modal "Detalhes" da guia Itens (mesmo cabeçalho, mesmas
-// colunas, mesmo rodapé de totais), na versão SOMENTE LEITURA: o snapshot é
-// um registro histórico da compra — editar preços aqui não faria sentido
-// (as Listas de Itens por servidor continuam sendo editadas na guia Itens).
+// O snapshot da compra permanece imutável. O Boss pode editar o preço base
+// da Lista de Itens do servidor de origem; o total personalizado é separado.
 // Mesmos utilitários de cálculo (formatKkValue/computeItemRC) — nenhuma
 // fórmula paralela.
 //
@@ -35,6 +33,8 @@ import {
   findServerWatchedItem,
   loadWatchedItemsByServer,
   parseTieredItemName,
+  parseDecimalKkText,
+  sanitizeDecimalKkText,
   type WatchedItemsByServer,
 } from "../utils/bazaarWatchedItems";
 import { computeItemRC, formatItemSaleSummary, formatKkValue as formatKkValueBase, isItemSaleConcluded } from "../utils/itemSale";
@@ -222,6 +222,10 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
   // único applyOfficialWatchedItemUpdate (Lista de Itens oficial da guia
   // Personagens com Itens + reprecificação da última consulta — nenhuma
   // fonte paralela). Hooks declarados ANTES de qualquer retorno condicional.
+  const [baseDrafts, setBaseDrafts] = useState<Record<number, string>>({});
+  const [baseError, setBaseError] = useState<string | null>(null);
+  useEffect(() => { setBaseDrafts({}); setBaseError(null); }, [character?.id]);
+
   const [updateConfirm, setUpdateConfirm] = useState<{ index: number; scope: "all" | "server" } | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateDone, setUpdateDone] = useState<{ index: number; ok: boolean; message: string } | null>(null);
@@ -247,6 +251,23 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
 
   if (!character || !snapshot) return null;
 
+  function saveBase(index: number) {
+    if (!canUpdateOfficialList || !snapshot || updateBusy) return;
+    const match = snapshot.matches[index];
+    const draft = baseDrafts[index];
+    if (!match || draft === undefined) return;
+    const valueKk = parseDecimalKkText(draft);
+    if (valueKk === null) { setBaseError("Informe um valor base válido, maior que zero."); return; }
+    const result = applyOfficialWatchedItemUpdate({
+      scope: "server", server: snapshot.server || "",
+      itemName: match.watchedName || parseTieredItemName(match.foundName).baseName,
+      valueKk, serverUniverse: SERVER_OPTIONS,
+    });
+    if (!result.ok) { setBaseError(result.error || "Falha ao atualizar o valor base."); return; }
+    setBaseError(null);
+    setBaseDrafts(current => { const next = { ...current }; delete next[index]; return next; });
+  }
+
   function confirmOfficialUpdate() {
     const pending = updateConfirm;
     const snap = character?.bazaarItems;
@@ -260,7 +281,7 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
         scope: pending.scope,
         server: snap.server || "",
         itemName: match.watchedName || parseTieredItemName(match.foundName).baseName,
-        valueKk: Number(match.baseValueKk || 0),
+        valueKk: findServerWatchedItem(watchedByServer, snap.server || "", match.watchedName || match.foundName)?.valueKk ?? Number(match.baseValueKk || 0),
         serverUniverse: SERVER_OPTIONS,
       });
       const touched = result.changedServers.length + result.addedServers.length;
@@ -369,12 +390,10 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
                 </tr>
               )}
               {snapshot.matches.map((match, index) => {
-                // Coluna "Atualizar" (Boss): o snapshot da compra SEMPRE traz
-                // watchedName/baseValueKk (copiados da consulta de origem) —
-                // é esse valor BASE oficial que será gravado na Lista.
-                const rowBaseKk = Number(match.baseValueKk || 0);
-                const rowCanUpdate = rowBaseKk >= 0.1;
+                // Base vigente da lista; snapshot é apenas fallback histórico.
                 const rowItemLabel = match.watchedName || parseTieredItemName(match.foundName).baseName;
+                const rowBaseKk = findServerWatchedItem(watchedByServer, snapshot.server || "", rowItemLabel)?.valueKk ?? Number(match.baseValueKk || 0);
+                const rowCanUpdate = rowBaseKk >= 0.1;
                 const rowConfirm = updateConfirm?.index === index ? updateConfirm : null;
                 const rowDone = updateDone?.index === index ? updateDone : null;
                 // VALOR CONSIDERADO (ajuste atual) — fonte única: a
@@ -399,7 +418,14 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
                       {copiedItemIndex === index && <Check size={12} className="text-emerald-400 flex-shrink-0" />}
                     </button>
                   </td>
-                  <td className="px-1.5 py-1.5 text-right font-mono text-slate-200">{formatKkValue(match.baseValueKk, "kk")}</td>
+                  <td className="px-1.5 py-1.5 text-right font-mono text-slate-200">{canUpdateOfficialList ? (
+                    <input aria-label={`Valor Base de ${rowItemLabel} (kk)`} inputMode="decimal"
+                      value={baseDrafts[index] ?? String(rowBaseKk).replace(".", ",")}
+                      onChange={event => { setBaseDrafts(current => ({ ...current, [index]: sanitizeDecimalKkText(event.target.value) })); setBaseError(null); }}
+                      onBlur={() => saveBase(index)}
+                      onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }}
+                      className="w-16 rounded border border-[var(--th-line)]/60 bg-black/40 px-1.5 py-0.5 text-right text-[10px] font-mono text-sky-200" />
+                  ) : formatKkValue(match.baseValueKk, "kk")}{baseError && baseDrafts[index] !== undefined && <span role="alert" className="block text-rose-300 text-[9px]">{baseError}</span>}</td>
                   <td className="px-1.5 py-1.5 text-center font-mono">
                     {match.tier > 0
                       ? <span className="text-fuchsia-300 font-bold" title={`+${match.tier * 30}% sobre o valor base`}>{match.tier}</span>
@@ -499,17 +525,9 @@ export default function CharacterBazaarItemsModal({ character, onToggleForSale, 
                             className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${rowConfirm?.scope === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
                             title={rowCanUpdate ? `Atualizar em todos os servidores: gravar ${formatKkValue(rowBaseKk, "kk")} como valor base de "${rowItemLabel}" na Lista de Itens (guia Personagens com Itens) de TODOS os servidores.` : "Valor base indisponível para este item — nada a atualizar."}
                           >
-                            <Globe size={9} className="flex-shrink-0" /> Todos
+                            <Globe size={9} className="flex-shrink-0" /> Todos Servs
                           </button>
-                          <button
-                            type="button"
-                            disabled={!rowCanUpdate || updateBusy}
-                            onClick={() => setUpdateConfirm(prev => (prev?.index === index && prev.scope === "server" ? null : { index, scope: "server" }))}
-                            className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${rowConfirm?.scope === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                            title={rowCanUpdate ? `Atualizar neste servidor: gravar ${formatKkValue(rowBaseKk, "kk")} como valor base de "${rowItemLabel}" SOMENTE na lista de ${snapshot.server || "—"} — os demais servidores não são alterados.` : "Valor base indisponível para este item — nada a atualizar."}
-                          >
-                            <RefreshCw size={9} className="flex-shrink-0" /> Servidor
-                          </button>
+
                         </span>
                       )}
                     </td>

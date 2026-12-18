@@ -2336,7 +2336,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRemoveInterestLimit]);
 
-  
+
 
   useEffect(() => {
     if (!isElectron) return;
@@ -5682,17 +5682,9 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                     className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${questsViewBulkConfirm === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
                                     title={bulkEligible > 0 ? `EM LOTE — atualizar em todos os servidores: gravar o valor base dos ${bulkEligible} item(ns) deste personagem na Lista de Itens de TODOS os servidores. Itens de outros personagens não são alterados. Totais personalizados locais não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
                                   >
-                                    <Globe size={9} className="flex-shrink-0" /> Todos
+                                    <Globe size={9} className="flex-shrink-0" /> Todos Servs
                                   </button>
-                                  <button
-                                    type="button"
-                                    disabled={bulkEligible === 0 || questsViewUpdateBusy}
-                                    onClick={() => { setQuestsViewUpdateConfirm(null); setQuestsViewBulkConfirm(prev => (prev === "server" ? null : "server")); }}
-                                    className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${questsViewBulkConfirm === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                    title={bulkEligible > 0 ? `EM LOTE — atualizar neste servidor: gravar o valor base dos ${bulkEligible} item(ns) deste personagem SOMENTE na Lista de Itens de ${view.server} — demais servidores e itens de outros personagens não são alterados. Totais personalizados locais não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
-                                  >
-                                    <RefreshCw size={9} className="flex-shrink-0" /> Servidor
-                                  </button>
+
                                 </span>
                               ))}
                             </span>
@@ -5807,10 +5799,17 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                 <span className="max-w-[72px] truncate">{baseDone.message}</span>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 justify-end">
+                              <span data-base-controls className="inline-flex items-center gap-1 justify-end">
                                 <input
                                   value={baseValue}
                                   onChange={event => setQuestsViewBaseInputs(prev => ({ ...prev, [key]: sanitizeDecimalKkText(event.target.value) }))}
+                                  onBlur={event => {
+                                    if (event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest("[data-base-controls]")) return;
+                                    if (baseDirty) saveQuestsViewBaseValue(view, index);
+                                  }}
+                                  onKeyDown={event => {
+                                    if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+                                  }}
                                   inputMode="decimal"
                                   aria-label={`Valor Base de ${rowItemLabel} (kk)`}
                                   placeholder="—"
@@ -5857,9 +5856,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                               <span className="max-w-[90px] truncate">{rowDone.message}</span>
                             </span>
                           ) : (
-                            /* flex-wrap (77ª): sem espaço, "Servidor" desce
-                               para a linha de baixo em vez de alargar a
-                               coluna e forçar rolagem horizontal. */
+                            /* Ação explícita para todos os servidores. */
                             <span className="flex flex-wrap items-center justify-center gap-1">
                               <button
                                 type="button"
@@ -5868,17 +5865,9 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                 className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors ${rowConfirm?.scope === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
                                 title={rowCanUpdate ? `Atualizar em todos os servidores: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" na Lista de Itens (guia Personagens com Itens) de TODOS os servidores.` : "Valor base indisponível para este item — nada a atualizar."}
                               >
-                                <Globe size={9} className="flex-shrink-0" /> Todos
+                                <Globe size={9} className="flex-shrink-0" /> Todos Servs
                               </button>
-                              <button
-                                type="button"
-                                disabled={!rowCanUpdate || questsViewUpdateBusy}
-                                onClick={() => setQuestsViewUpdateConfirm(prev => (prev?.index === index && prev.scope === "server" ? null : { index, scope: "server" }))}
-                                className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors ${rowConfirm?.scope === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                title={rowCanUpdate ? `Atualizar neste servidor: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" SOMENTE na lista de ${view.server} — os demais servidores não são alterados.` : "Valor base indisponível para este item — nada a atualizar."}
-                              >
-                                <RefreshCw size={9} className="flex-shrink-0" /> Servidor
-                              </button>
+
                             </span>
                           )}
                         </td>
