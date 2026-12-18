@@ -65,7 +65,6 @@ import {
   buildCharacterMatches,
   buildWatchlistIndex,
   canonicalServerKey,
-  deriveWatchedBaseKkFromTotal,
   collectAllWatchKeys,
   getServerWatchedItems,
   carryManualTotalsForward,
@@ -1912,40 +1911,15 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
       setQuestsViewRateSaving(false);
     }
   }
-  /**
-   * Valor BASE (kk, 1 casa) que os botões "Todos"/"Servidor" do modal "Ver"
-   * gravam para uma linha — FONTE ÚNICA do render (títulos/confirmação) e da
-   * gravação (correção da 72ª: os dois exibem e gravam o MESMO número).
-   *
-   * CAUSA DO BUG CORRIGIDO: a gravação usava sempre `match.baseValueKk` (o
-   * base vindo da CONSULTA), ignorando o valor que o Boss acabara de digitar
-   * no campo Total (kk) da linha — o sistema regravava o valor antigo. Como
-   * o modal só apresenta o TOTAL considerado (sem coluna de base), a edição
-   * do Boss agora é convertida em valor base pela operação INVERSA oficial
-   * do Tier (deriveWatchedBaseKkFromTotal: total ÷ QTD ÷ (1 + 0,3 × tier)) —
-   * ex.: item sem tier e QTD 1 salvo como 35kk editado para 25kk grava 25kk.
-   * SEM edição na linha, comportamento anterior intacto (base da consulta).
-   */
+  /** Valor base do servidor, sem incorporar o Total personalizado local. */
   function questsViewUpdateBaseKk(view: QuestsItemsDetailView, index: number): number {
     const match = view.matches[index];
     if (!match) return 0;
-    const officialBaseKk = Number(match.baseValueKk || 0);
-    // Valor em edição AGORA no campo da linha (mesma leitura do effItemKk do
-    // render) — texto inválido/vazio = sem edição = total automático.
-    const parsed = parseQuestsViewNumber(questsViewInputs.items[questsViewItemKey(index, match.foundName)] ?? "");
-    const effectiveTotal = parsed !== null ? parsed : Number(match.totalKk || 0);
-    const edited = Math.abs(effectiveTotal - Number(match.totalKk || 0)) > 0.0001;
-    if (!edited) return officialBaseKk;
-    return deriveWatchedBaseKkFromTotal(effectiveTotal, match.amount, match.tier);
+    const name = match.watchedName || parseTieredItemName(match.foundName).baseName;
+    const listed = findServerWatchedItem(questsViewWatchedByServer, view.server, name);
+    return listed ? listed.valueKk : Number(match.baseValueKk || 0);
   }
-  /**
-   * NÚCLEO ÚNICO da gravação de UMA linha (86ª): reutilizado pelos botões
-   * individuais "Todos"/"Servidor" E pela atualização EM LOTE — mesma
-   * identificação do item (watchedName/baseName), mesmo valor base
-   * (questsViewUpdateBaseKk: edição do Total da linha respeitada, 72ª) e o
-   * mesmo applyOfficialWatchedItemUpdate. Nenhuma lógica paralela: o lote é
-   * literalmente a execução deste núcleo item a item.
-   */
+  /** Atualização explícita usa a mesma base exibida, nunca o total pessoal. */
   function runQuestsViewOfficialUpdate(view: QuestsItemsDetailView, index: number, scope: "all" | "server") {
     const match = view.matches[index];
     if (!match) {
@@ -1955,8 +1929,6 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
       scope,
       server: view.server,
       itemName: match.watchedName || parseTieredItemName(match.foundName).baseName,
-      // 72ª: valor efetivamente informado pelo Boss no modal (base derivado
-      // do Total editado na linha); sem edição, o base da consulta.
       valueKk: questsViewUpdateBaseKk(view, index),
       serverUniverse: SERVER_OPTIONS,
     });
@@ -5708,7 +5680,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                     disabled={bulkEligible === 0 || questsViewUpdateBusy}
                                     onClick={() => { setQuestsViewUpdateConfirm(null); setQuestsViewBulkConfirm(prev => (prev === "all" ? null : "all")); }}
                                     className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${questsViewBulkConfirm === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                    title={bulkEligible > 0 ? `EM LOTE — atualizar em todos os servidores: gravar o valor base dos ${bulkEligible} item(ns) deste personagem na Lista de Itens de TODOS os servidores. Itens de outros personagens não são alterados. Valores editados nas linhas são respeitados.` : "Nenhum item com valor base válido — nada a atualizar."}
+                                    title={bulkEligible > 0 ? `EM LOTE — atualizar em todos os servidores: gravar o valor base dos ${bulkEligible} item(ns) deste personagem na Lista de Itens de TODOS os servidores. Itens de outros personagens não são alterados. Totais personalizados locais não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
                                   >
                                     <Globe size={9} className="flex-shrink-0" /> Todos
                                   </button>
@@ -5717,7 +5689,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                     disabled={bulkEligible === 0 || questsViewUpdateBusy}
                                     onClick={() => { setQuestsViewUpdateConfirm(null); setQuestsViewBulkConfirm(prev => (prev === "server" ? null : "server")); }}
                                     className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors cursor-pointer ${questsViewBulkConfirm === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                    title={bulkEligible > 0 ? `EM LOTE — atualizar neste servidor: gravar o valor base dos ${bulkEligible} item(ns) deste personagem SOMENTE na Lista de Itens de ${view.server} — demais servidores e itens de outros personagens não são alterados. Valores editados nas linhas são respeitados.` : "Nenhum item com valor base válido — nada a atualizar."}
+                                    title={bulkEligible > 0 ? `EM LOTE — atualizar neste servidor: gravar o valor base dos ${bulkEligible} item(ns) deste personagem SOMENTE na Lista de Itens de ${view.server} — demais servidores e itens de outros personagens não são alterados. Totais personalizados locais não são alterados.` : "Nenhum item com valor base válido — nada a atualizar."}
                                   >
                                     <RefreshCw size={9} className="flex-shrink-0" /> Servidor
                                   </button>
@@ -5894,7 +5866,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                 disabled={!rowCanUpdate || questsViewUpdateBusy}
                                 onClick={() => setQuestsViewUpdateConfirm(prev => (prev?.index === index && prev.scope === "all" ? null : { index, scope: "all" }))}
                                 className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors ${rowConfirm?.scope === "all" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                title={rowCanUpdate ? `Atualizar em todos os servidores: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" na Lista de Itens (guia Personagens com Itens) de TODOS os servidores.${overridden ? " Valor derivado do Total editado nesta linha (total ÷ QTD ÷ Tier)." : ""}` : "Valor base indisponível para este item — nada a atualizar."}
+                                title={rowCanUpdate ? `Atualizar em todos os servidores: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" na Lista de Itens (guia Personagens com Itens) de TODOS os servidores.` : "Valor base indisponível para este item — nada a atualizar."}
                               >
                                 <Globe size={9} className="flex-shrink-0" /> Todos
                               </button>
@@ -5903,7 +5875,7 @@ function BazarPanelContent({ sharedCharacters = [], waitingList = [], activePart
                                 disabled={!rowCanUpdate || questsViewUpdateBusy}
                                 onClick={() => setQuestsViewUpdateConfirm(prev => (prev?.index === index && prev.scope === "server" ? null : { index, scope: "server" }))}
                                 className={`rounded border px-1 py-0.5 inline-flex items-center gap-0.5 text-[8px] font-black uppercase tracking-wide transition-colors ${rowConfirm?.scope === "server" ? "border-amber-500/60 bg-amber-500/20 text-amber-200" : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"} disabled:opacity-40 disabled:cursor-not-allowed`}
-                                title={rowCanUpdate ? `Atualizar neste servidor: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" SOMENTE na lista de ${view.server} — os demais servidores não são alterados.${overridden ? " Valor derivado do Total editado nesta linha (total ÷ QTD ÷ Tier)." : ""}` : "Valor base indisponível para este item — nada a atualizar."}
+                                title={rowCanUpdate ? `Atualizar neste servidor: gravar ${formatItemsKk(rowBaseKk)} como valor base de "${rowItemLabel}" SOMENTE na lista de ${view.server} — os demais servidores não são alterados.` : "Valor base indisponível para este item — nada a atualizar."}
                               >
                                 <RefreshCw size={9} className="flex-shrink-0" /> Servidor
                               </button>
