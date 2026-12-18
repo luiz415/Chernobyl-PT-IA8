@@ -454,7 +454,8 @@ function CalculatorContent() {
     }
     setRateSaving(true);
     try {
-      await persistCoinRates(withServerCoinRate(readLocalCoinRates(), server, value));
+      const result = await persistCoinRates(withServerCoinRate(readLocalCoinRates(), server, value));
+      if (!result.remoteOk) { setRateError("Não foi possível salvar a cotação no servidor."); return; }
       setRates(readLocalCoinRates());
       setRateDraft(coinRateText(value));
       importRateToTable(value);

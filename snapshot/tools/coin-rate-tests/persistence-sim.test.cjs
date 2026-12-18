@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), ts = require('typescript'), Module = require('node:module'), path = require('node:path');
+const values = new Map();
+const storage = {loadUIState:(key, fallback)=>values.has(key)?values.get(key):fallback, saveUIState:(key,value)=>values.set(key,value)};
+const filename = path.resolve('src/utils/bazaarCoinRates.ts'), mod = new Module(filename,module);
+const original = mod.require.bind(mod);
+mod.require = name => ({'../storage':storage,'../constants/servers':{serverKey:x=>x.toLowerCase()},'../firebase/config':{db:null,isSimulationMode:true},'firebase/firestore':{}}[name] ?? original(name));
+mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,filename);
+(async()=>{
+  const r=mod.exports;
+  assert.equal((await r.persistCoinRates({a:1,b:2})).remoteOk,true);
+  assert.equal((await r.fetchCoinRateTimeline()).length,1);
+  await r.persistCoinRates({a:1,b:2});
+  assert.equal((await r.fetchCoinRateTimeline()).length,1);
+  await r.persistCoinRates({a:3,b:2});
+  await r.persistCoinRates({a:3});
+  const events=await r.fetchCoinRateTimeline();
+  assert.equal(events.length,3);
+  assert.deepEqual(events.map(x=>x.rates),[{a:1,b:2},{a:3},{b:0}]);
+  assert.deepEqual(r.readLocalCoinRates(),{a:3});
+  console.log('Persistência simulada: alterações, remoções, histórico e idempotência OK');
+})().catch(e=>{console.error(e);process.exitCode=1});

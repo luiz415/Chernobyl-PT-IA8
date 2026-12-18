@@ -736,11 +736,10 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
   }, [currentUid]);
   /** Cotação do servidor (k por 1000 RC); 0 = não configurada. */
   const rateFor = (server: string | undefined | null): number => getServerCoinRate(coinRates, server);
-  /** Grava a cotação de UM servidor (null/<=0 remove) — reflete na hora. */
-  const saveServerCoinRate = (server: string, rate: number | null) => {
-    const next = withServerCoinRate(coinRates, server, rate);
-    setCoinRates(next);
-    void persistCoinRates(next);
+  /** Grava apenas o servidor escolhido; não confirma antes do Firestore. */
+  const saveServerCoinRate = async (server: string, rate: number | null) => {
+    const next = withServerCoinRate(readLocalCoinRates(), server, rate);
+    return (await persistCoinRates(next)).remoteOk;
   };
   const [endUntil, setEndUntil] = useState<string>(() => getDefaultBazarEndUntil(timezoneOffsetMinutes));
   const [lastQuery, setLastQuery] = useState<BazaarItemsLastQuery | null>(() => loadItemsLastQueryForUser(currentUid));
@@ -1028,18 +1027,18 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * (appSettings/global.serverCoinRates): vira a taxa de TODO o app para esse
    * servidor, refletida na hora (sem nova consulta). Vazio = remover.
    */
-  const saveDetailRate = (server: string) => {
+  const saveDetailRate = async (server: string) => {
     if (detailRateEdit === null) return;
     const text = detailRateEdit.trim();
     if (!text) {
-      saveServerCoinRate(server, null);
+      if (!await saveServerCoinRate(server, null)) { setDetailRateError("Falha ao salvar a cotação no servidor."); return; }
     } else {
       const parsed = parseDecimalKk(text);
       if (parsed === null) {
         setDetailRateError("Cotação inválida — número maior que zero com até 1 casa decimal (ex.: 2,5).");
         return;
       }
-      saveServerCoinRate(server, parsed);
+      if (!await saveServerCoinRate(server, parsed)) { setDetailRateError("Falha ao salvar a cotação no servidor."); return; }
     }
     setDetailRateEdit(null);
     setDetailRateError(null);
@@ -1074,17 +1073,17 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
    * Campo vazio = REMOVER a cotação (o servidor volta a exibir "—" — nunca
    * inventamos conversão). Valor inválido não grava nada.
    */
-  const saveListRate = () => {
+  const saveListRate = async () => {
     const text = listRateDraft.trim();
     if (!text) {
-      saveServerCoinRate(selectedServer, null);
+      if (!await saveServerCoinRate(selectedServer, null)) { setListRateError("Falha ao salvar a cotação no servidor."); return; }
     } else {
       const parsed = parseDecimalKk(text);
       if (parsed === null) {
         setListRateError("Cotação inválida — use um número maior que zero com até 1 casa decimal (ex.: 2,5).");
         return;
       }
-      saveServerCoinRate(selectedServer, parsed);
+      if (!await saveServerCoinRate(selectedServer, parsed)) { setListRateError("Falha ao salvar a cotação no servidor."); return; }
     }
     setListRateError(null);
     setListRateSaved(true);

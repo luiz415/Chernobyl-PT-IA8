@@ -56,6 +56,16 @@ service cloud.firestore {
       allow read: if isAuth() && isApproved();
       allow create, update, delete: if isBoss();
     }
+    // Eventos imutáveis: a leitura é restrita a usuários aprovados e apenas
+    // Boss pode criar; a edição e remoção de histórico são proibidas.
+    match /appSettings/global/coinRateChanges/{changeId} {
+      allow read: if isApproved();
+      allow create: if isBoss()
+        && request.resource.data.keys().hasOnly(['at', 'rates'])
+        && request.resource.data.at == request.time
+        && request.resource.data.rates is map;
+      allow update, delete: if false;
+    }
     match /users/{userId} {
       allow read: if isAuth();
       allow create: if request.resource.data.keys().hasOnly([

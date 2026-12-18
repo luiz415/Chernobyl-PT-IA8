@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X, Coins, Globe, Check, RotateCcw } from "lucide-react";
 import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { ServerNameBadge } from "./ServerIdentity";
+import ServerCoinRateChart from "./ServerCoinRateChart";
 import {
   SERVER_COIN_RATES_EVENT,
   coinRateText,
@@ -80,8 +81,12 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     return initial;
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [showChart, setShowChart] = useState(false);
+  const [chartVersion, setChartVersion] = useState(0);
+  const [saveError, setSaveError] = useState("");
 
   // Esc fecha (padrão dos demais modais do app).
   useEffect(() => {
@@ -91,6 +96,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   }, [onClose]);
 
   const setDraft = (server: string, value: string) => {
+    setTouched(current => ({...current, [server]: true}));
     setDrafts(d => ({ ...d, [server]: value }));
     setErrors(e => {
       if (!e[server]) return e;
@@ -102,8 +108,8 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
 
   // Há alterações pendentes? (comparação com o que está salvo)
   const isDirty = useMemo(
-    () => SERVER_OPTIONS.some(server => (drafts[server] ?? "").trim() !== rateText(getServerCoinRate(savedRates, server))),
-    [drafts, savedRates],
+    () => SERVER_OPTIONS.some(server => touched[server] && (drafts[server] ?? "").trim() !== rateText(getServerCoinRate(savedRates, server))),
+    [drafts, savedRates, touched],
   );
 
   /** Restaura os rascunhos para os valores salvos (descarta edições). */
@@ -111,6 +117,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     const next: Record<string, string> = {};
     for (const server of SERVER_OPTIONS) next[server] = rateText(getServerCoinRate(savedRates, server));
     setDrafts(next);
+    setTouched({});
     setErrors({});
   };
 
@@ -121,10 +128,11 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
    */
   const handleSave = async () => {
     const nextErrors: Record<string, string> = {};
-    const nextRates: BazaarCoinRates = {};
+    const nextRates: BazaarCoinRates = {...readLocalCoinRates()};
     for (const server of SERVER_OPTIONS) {
+      if (!touched[server]) continue;
       const text = (drafts[server] ?? "").trim();
-      if (!text) continue; // vazio = sem cotação (remove)
+      if (!text) { delete nextRates[serverKey(server)]; continue; }
       const parsed = parseDecimalKk(text);
       if (parsed === null) {
         nextErrors[server] = "Número > 0 com até 1 casa decimal (ex.: 2,5)";
@@ -138,9 +146,15 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     }
     setSaving(true);
     try {
-      await persistCoinRates(nextRates);
-      setSavedRates(readLocalCoinRates());
+      const result = await persistCoinRates(nextRates);
+      if (!result.remoteOk) { setSaveError("Não foi possível salvar no servidor. Tente novamente."); return; }
+      setSaveError("");
+      setChartVersion(current => current + 1);
+      const actual = readLocalCoinRates();
+      setSavedRates(actual);
       setSavedHistory(readLocalCoinRateHistory());
+      setDrafts(Object.fromEntries(SERVER_OPTIONS.map(server => [server, rateText(getServerCoinRate(actual, server))])));
+      setTouched({});
       setSavedFlash(true);
       window.setTimeout(() => setSavedFlash(false), 1800);
     } finally {
@@ -176,6 +190,9 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
 
         {/* Lista de servidores */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
+          <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">{showChart ? "Fechar gráficos" : "Ver gráficos"}</button>
+          {showChart && <ServerCoinRateChart key={chartVersion} />}
+          {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
             {SERVER_OPTIONS.map(server => {
               const saved = getServerCoinRate(savedRates, server);

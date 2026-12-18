@@ -35,8 +35,9 @@
 
 import { loadUIState, saveUIState } from "../storage";
 import { serverKey } from "../constants/servers";
-import { db, isSimulationMode, getDoc, updateDoc, setDoc } from "../firebase/config";
-import { doc } from "firebase/firestore";
+import { db, isSimulationMode, getDoc, updateDoc } from "../firebase/config";
+import { collection, doc, getDocs, runTransaction, serverTimestamp, Timestamp } from "firebase/firestore";
+import type { CoinRateChange } from "./coinRateTimeline";
 
 /** Mapa chave-do-servidor (serverKey) → cotação em k por 1000 RC. */
 export type BazaarCoinRates = Record<string, number>;
@@ -72,6 +73,7 @@ const SERVER_COIN_RATE_HISTORY_LOCAL_KEY = "rubinot_server_coin_rate_history_glo
 /** Durabilidade no modo simulação (sem Firestore). */
 const SIM_STORE_KEY = "tibia_sim_server_coin_rates";
 const SIM_HISTORY_KEY = "tibia_sim_server_coin_rate_history";
+const SIM_TIMELINE_KEY = "tibia_sim_server_coin_rate_timeline";
 
 /**
  * Evento DOM disparado sempre que o espelho local muda (gravação local ou
@@ -290,49 +292,62 @@ export async function fetchCoinRates(uid?: string): Promise<BazaarCoinRates> {
   }
 }
 
-/**
- * PERSISTE o mapa completo de cotações GLOBAIS: espelho local na hora
- * (cálculos e modais refletem imediatamente, via evento) + Firestore
- * (`appSettings/global.serverCoinRates`) como fonte durável. O campo é
- * gravado por inteiro (substituição) para que remoções de cotação também
- * sejam persistidas. No backend, as Security Rules de `appSettings` só
- * aceitam a gravação de usuários Boss — chamadas de outros perfis falham
- * silenciosamente no servidor (e a UI de edição nem é exibida a eles).
- *
- * RETORNO (69ª tarefa — retrocompatível; chamadores antigos o ignoram):
- * `remoteOk` indica se a fonte durável (Firestore) confirmou a gravação.
- * `false` = o espelho local desta sessão foi atualizado, mas a
- * sincronização remota falhou (rede/permissão) — a próxima gravação
- * bem-sucedida reenvia o mapa completo (semântica existente, inalterada);
- * o chamador pode usar isso para AVISAR o usuário. No modo simulação (sem
- * Firestore por design) o armazenamento local é a própria fonte → `true`.
- */
+// A transação atualiza as cotações e cria um evento imutável atomicamente;
+// falhas não alteram o espelho local. O histórico só é lido ao abrir o gráfico.
+/** Carrega eventos apenas quando o gráfico é aberto; nenhuma leitura contínua. */
+export async function fetchCoinRateTimeline(): Promise<CoinRateChange[]> {
+  if (isSimulationMode || !db) return loadUIState<CoinRateChange[]>(SIM_TIMELINE_KEY, []);
+  const snapshot = await getDocs(collection(db, "appSettings", "global", "coinRateChanges"));
+  return snapshot.docs.map(d => {
+    const data = d.data();
+    return { at: data.at instanceof Timestamp ? data.at.toMillis() : Number(data.at), rates: data.rates } as CoinRateChange;
+  });
+}
+
 export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remoteOk: boolean }> {
   const clean = sanitizeCoinRates(rates);
-  // HISTÓRICO (54ª): rotacionado a partir do estado ANTES desta gravação
-  // (espelho local = última foto conhecida) — por servidor, só quem mudou.
-  const nextHistory = buildNextCoinRateHistory(readLocalCoinRateHistory(), readLocalCoinRates(), clean, Date.now());
-  writeLocalCoinRateHistory(nextHistory);
-  writeLocalCoinRates(clean);
+  const before = readLocalCoinRates();
+  const changed = new Set([...Object.keys(before), ...Object.keys(clean)]);
+  const edits: BazaarCoinRates = {};
+  for (const key of changed) if ((before[key] || 0) !== (clean[key] || 0)) edits[key] = clean[key] || 0;
+  if (!Object.keys(edits).length) return { remoteOk: true };
+  const at = Date.now();
   if (isSimulationMode || !db) {
-    try {
-      saveUIState(SIM_STORE_KEY, clean);
-      saveUIState(SIM_HISTORY_KEY, nextHistory);
-    } catch { /* espelho local já garante a sessão */ }
+    const history = buildNextCoinRateHistory(readLocalCoinRateHistory(), before, clean, at);
+    const timeline = loadUIState<CoinRateChange[]>(SIM_TIMELINE_KEY, []);
+    saveUIState(SIM_TIMELINE_KEY, [...timeline, {at, rates: edits}]);
+    saveUIState(SIM_STORE_KEY, clean);
+    saveUIState(SIM_HISTORY_KEY, history);
+    writeLocalCoinRateHistory(history);
+    writeLocalCoinRates(clean);
     return { remoteOk: true };
   }
   try {
-    // UMA gravação: taxas + histórico viajam juntos no mesmo updateDoc.
-    await updateDoc(doc(db, "appSettings", "global"), { serverCoinRates: clean, serverCoinRateHistory: nextHistory });
+    const ref = doc(db, "appSettings", "global");
+    const eventRef = doc(collection(ref, "coinRateChanges"));
+    const result = await runTransaction(db, async transaction => {
+      const snap = await transaction.get(ref);
+      const data = snap.exists() ? snap.data() : {};
+      const remote = sanitizeCoinRates(data.serverCoinRates);
+      const next = {...remote};
+      const actual: BazaarCoinRates = {};
+      for (const [key, value] of Object.entries(edits)) {
+        if ((remote[key] || 0) === value) continue;
+        actual[key] = value;
+        if (value > 0) next[key] = value; else delete next[key];
+      }
+      const history = buildNextCoinRateHistory(sanitizeCoinRateHistory(data.serverCoinRateHistory), remote, next, at);
+      if (Object.keys(actual).length) {
+        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: history});
+        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: history});
+        transaction.set(eventRef, {at: serverTimestamp(), rates: actual});
+      }
+      return {next, history};
+    });
+    writeLocalCoinRateHistory(result.history);
+    writeLocalCoinRates(result.next);
     return { remoteOk: true };
   } catch {
-    // Doc inexistente (cenário raro) — cria/mescla sem tocar outros campos.
-    // Falha aqui também não pode derrubar a UI: o espelho local já foi
-    // gravado e a próxima gravação bem-sucedida reenvia o mapa completo.
-    try {
-      await setDoc(doc(db, "appSettings", "global"), { serverCoinRates: clean, serverCoinRateHistory: nextHistory }, { merge: true });
-      return { remoteOk: true };
-    } catch { /* silencioso — espelho local garante esta sessão */ }
     return { remoteOk: false };
   }
 }
@@ -350,9 +365,7 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
  * - valor já vigente → "Já atualizado" SEM gravação (evita duplicadas);
  * - altera SOMENTE a chave do servidor informado (withServerCoinRate
  *   preserva os demais) na fonte oficial appSettings/global.serverCoinRates;
- * - nunca lança: falha remota vira `ok=false` com `saved=true` (espelho
- *   local aplicado; o mapa completo é reenviado na próxima gravação
- *   bem-sucedida — semântica padrão do persistCoinRates).
+ * - nunca lança: falha remota vira `ok=false` e não altera o espelho local.
  *
  * Retorno: `ok` orienta a cor do feedback (sucesso/erro), `saved` indica se
  * o espelho local mudou (o chamador usa para limpar personalizações locais
@@ -369,5 +382,5 @@ export async function saveOfficialServerCoinRate(server: string, rawInput: strin
   const { remoteOk } = await persistCoinRates(withServerCoinRate(readLocalCoinRates(), name, parsed));
   return remoteOk
     ? { ok: true, saved: true, message: `RC de ${name} atualizado` }
-    : { ok: false, saved: true, message: "Falha ao sincronizar com o servidor — valor aplicado neste dispositivo e reenviado na próxima gravação." };
+    : { ok: false, saved: false, message: "Falha ao sincronizar com o servidor — cotação não foi salva." };
 }
