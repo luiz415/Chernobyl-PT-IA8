@@ -58,6 +58,8 @@ export interface BazaarItemsWatchRow {
   cryptCompleted: boolean | null;
   /** "Valor dos Itens" em RC do DONO (tabela/modal dele); null = sem cotação. */
   itemsValueRc: number | null;
+  /** Total efetivo, para conversão usando a cotação atual no servidor. */
+  itemsValueKk: number;
 }
 
 /** Serialização estável p/ o hash de deduplicação (ordem por id). */
@@ -65,7 +67,7 @@ function itemsWatchHash(rows: BazaarItemsWatchRow[]): string {
   const stable = [...rows].sort((a, b) => a.id.localeCompare(b.id)).map(row => [
     row.id, row.name, row.level, row.vocation, row.server, row.url,
     row.auctionEndTs, row.soulwarCompleted, row.sanguineCompleted,
-    row.cryptCompleted, row.itemsValueRc,
+    row.cryptCompleted, row.itemsValueRc, row.itemsValueKk,
   ]);
   return JSON.stringify(stable);
 }
@@ -79,7 +81,7 @@ function itemsWatchHash(rows: BazaarItemsWatchRow[]): string {
 export async function syncBazaarItemsWatchMirror(uid: string, rows: BazaarItemsWatchRow[]): Promise<void> {
   const targetUid = String(uid || "").trim();
   if (!targetUid || !db) return;
-  const hash = `auction-v2:${itemsWatchHash(rows)}`;
+  const hash = `auction-v3-kk:${itemsWatchHash(rows)}`;
   const hashKey = `${ITEMS_WATCH_HASH_KEY_PREFIX}${targetUid}`;
   try {
     if (localStorage.getItem(hashKey) === hash) return; // espelho já atual

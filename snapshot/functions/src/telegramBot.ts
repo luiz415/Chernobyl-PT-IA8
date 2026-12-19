@@ -595,13 +595,12 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
       }));
     });
     itemsRows.forEach(row => {
-      const personalizedRc = resolveItemsValueRc({
+      const resolved = resolveItemsValueRc({
         personalized: personalizedOf(row.id),
-        fallbackTotalKk: null,
+        fallbackTotalKk: row.itemsValueKk ?? null,
         coinRate: serverCoinRateOf(coinRates, row.server),
       });
-      const mirrorRc = typeof row.itemsValueRc === "number" && Number.isFinite(row.itemsValueRc) ? row.itemsValueRc : null;
-      itemsValueByAuction.set(row.id, personalizedRc !== null ? personalizedRc : mirrorRc);
+      itemsValueByAuction.set(row.id, resolved);
     });
   }
 

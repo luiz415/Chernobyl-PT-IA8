@@ -194,7 +194,7 @@ console.log("\n— Fuso e vocações —");
 console.log("\n— Valor dos Itens —");
 {
   const resolve = core.resolveItemsValueRc;
-  check("RC personalizado vence tudo", resolve({ personalized: { rc: 999 }, fallbackTotalKk: 50, coinRate: 100 }) === 999);
+  check("RC salvo antigo não prevalece sobre KK e cotação atual", resolve({ personalized: { kk: 10, rc: 999 }, fallbackTotalKk: 50, coinRate: 100 }) === 100);
   check("kk personalizado × cotação", resolve({ personalized: { kk: 10 }, fallbackTotalKk: 50, coinRate: 100 }) === core.computeItemRcCore(100, 10));
   check("sem personalização ⇒ fallback total × cotação", resolve({ personalized: null, fallbackTotalKk: 50, coinRate: 100 }) === core.computeItemRcCore(100, 50));
   check("sem nada confiável ⇒ null", resolve({ personalized: null, fallbackTotalKk: null, coinRate: 100 }) === null);
@@ -202,10 +202,12 @@ console.log("\n— Valor dos Itens —");
   // 138ª — regra do canal de ITENS (watcher e /bids): personalizado vence o
   // RC do espelho; sem personalização aplicável (null) o espelho permanece
   // (decisão `personalizedRc !== null ? personalizedRc : mirrorRc`).
-  check("itens: rc personalizado 0 é VÁLIDO (vence o espelho)", resolve({ personalized: { rc: 0 }, fallbackTotalKk: null, coinRate: 0 }) === 0);
-  check("itens: kk personalizado 0 ⇒ 0 mesmo sem cotação", resolve({ personalized: { kk: 0 }, fallbackTotalKk: null, coinRate: 0 }) === 0);
+  check("itens: RC antigo sem KK não é confiável", resolve({ personalized: { rc: 0 }, fallbackTotalKk: null, coinRate: 0 }) === null);
+  check("itens: sem cotação válida ⇒ indisponível", resolve({ personalized: { kk: 0 }, fallbackTotalKk: null, coinRate: 0 }) === null);
   check("itens: sem personalização ⇒ null (espelho preservado pelo chamador)", resolve({ personalized: null, fallbackTotalKk: null, coinRate: 500 }) === null);
-  check("itens: kk personalizado sem cotação ⇒ null (espelho preservado, nunca inventa)", resolve({ personalized: { kk: 10 }, fallbackTotalKk: null, coinRate: 0 }) === null);
+  check("itens: kk personalizado sem cotação ⇒ null", resolve({ personalized: { kk: 10 }, fallbackTotalKk: null, coinRate: 0 }) === null);
+  check("cotação alterada atualiza RC sem editar KK", resolve({ personalized: { kk: 100, rc: 2000 }, fallbackTotalKk: null, coinRate: 40 }) === 2500);
+  check("espelho KK acompanha cotação", resolve({ personalized: null, fallbackTotalKk: 100, coinRate: 50 }) === 2000);
 }
 
 // ── 7. selectBidsQuestCharacters (141ª) — interesses frescos, ID exato ──────

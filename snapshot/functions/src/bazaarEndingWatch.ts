@@ -589,6 +589,7 @@ export const bazaarEndingWatch = onSchedule(
       );
       const candidateById = new Map(questCandidates.map(character => [character.id, character]));
       const questPlanSet = new Set(questsPlan.telegramPlans);
+      const itemRowsByOwner = new Map(itemsMirrors.map(mirror => [mirror.ownerUid, new Map(mirror.rows.map(row => [row.id, row]))]));
       telegramPlans = telegramPlans.map(plan => {
         const values = valuesByUid[plan.userId];
         const personalized = auctionItemValue(values, plan.auctionId);
@@ -608,15 +609,12 @@ export const bazaarEndingWatch = onSchedule(
             }),
           };
         }
-        // Canal de ITENS: personalizado vence; SEM personalização aplicável
-        // o RC do espelho permanece — um valor VÁLIDO nunca é substituído
-        // por nada mais antigo/nulo.
-        const personalizedRc = resolveItemsValueRc({
+        const row = itemRowsByOwner.get(plan.userId)?.get(plan.auctionId);
+        return { ...plan, itemsValueRc: resolveItemsValueRc({
           personalized,
-          fallbackTotalKk: null,
+          fallbackTotalKk: row?.itemsValueKk ?? null,
           coinRate: serverCoinRateOf(coinRates, plan.server),
-        });
-        return personalizedRc !== null ? { ...plan, itemsValueRc: personalizedRc } : plan;
+        }) };
       });
     }
 

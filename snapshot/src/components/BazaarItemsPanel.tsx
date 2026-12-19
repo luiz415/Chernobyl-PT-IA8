@@ -1272,6 +1272,7 @@ export default function BazaarItemsPanel({ isBossUser, isElectron, timezoneOffse
           soulwarCompleted: result.soulwarCompleted ?? null,
           sanguineCompleted: result.sanguineCompleted ?? null,
           cryptCompleted: result.cryptCompleted ?? null,
+          itemsValueKk: kk,
           itemsValueRc: rate > 0 ? computeItemRC(rate, kk) : null,
         };
       })

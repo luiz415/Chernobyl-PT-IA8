@@ -35,7 +35,7 @@ assert.deepEqual(select([first,second],'u1').map(c=>c.id),['101','202']);
 assert.deepEqual(select([first,second],'u2').map(c=>c.id),['202']);
 assert.equal(select([second],'u1',{'101':{u1:{}}}).length,0);
 assert.deepEqual(select([first,second],'u1',interested,now+61000).map(c=>c.id),['202']);
-const values = {'slayer|a':{rc:500}, '101':{rc:500}, '202':{rc:0}};
+const values = {'slayer|a':{rc:500}, '101':{kk:0.5,rc:500}, '202':{kk:0,rc:0}};
 assert.equal(core.auctionItemValue(values,'202').rc,0);
 assert.equal(core.auctionItemValue({'slayer|b':{rc:500}},'202'),null);
 assert.equal(core.resolveItemsValueRc({personalized:core.auctionItemValue(values,'101'),fallbackTotalKk:1,coinRate:1}),500);
@@ -76,5 +76,5 @@ assert.equal(stats.computeStatsFromMetricDocs(docs,filters,()=>null).count,1);
 assert.equal(docs[0].auctions['101'].i,500); assert.equal(docs[1].auctions['202'].i,0);
 // Cenário inverso: antigo sem itens e novo com itens, sem associação por nome.
 assert.equal(core.resolveItemsValueRc({personalized:core.auctionItemValue({'202':{rc:500}},'101'),fallbackTotalKk:null,coinRate:1}),null);
-assert.equal(core.resolveItemsValueRc({personalized:core.auctionItemValue({'202':{rc:500}},'202'),fallbackTotalKk:null,coinRate:1}),500);
+assert.equal(core.resolveItemsValueRc({personalized:core.auctionItemValue({'202':{rc:500}},'202'),fallbackTotalKk:null,coinRate:1}),null);
 console.log('Identidade de leilões: testes locais passaram');

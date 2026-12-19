@@ -285,9 +285,8 @@ export function hasRelevantLootCore(matchCount: number, goldKk: number): boolean
 export interface ResolveItemsValueInput {
   /**
    * Entrada personalizada do PRÓPRIO destinatário (doc bazaarItemValues
-   * dele): { kk, rc } gravados ao fechar o modal "Ver". Ausente/undefined =
-   * SEM personalização (cai no fallback) — nunca confundir com kk/rc = 0,
-   * que são valores personalizados VÁLIDOS.
+   * dele): { kk, rc } gravados ao fechar o modal "Ver". Somente KK é
+   * utilizado; RC armazenado pode ter sido calculado com cotação antiga.
    */
   personalized?: { kk?: unknown; rc?: unknown } | null;
   /**
@@ -300,36 +299,13 @@ export interface ResolveItemsValueInput {
   coinRate: number;
 }
 
-/**
- * Resolve o RC da mensagem na ORDEM exigida:
- *   1. personalizado: rc gravado pelo usuário (inclusive 0); se o rc foi
- *      gravado null (sem cotação na hora do fechamento), converte o kk
- *      PERSONALIZADO dele pela cotação global atual — o TOTAL continua
- *      sendo o do usuário, nunca recalculado com valores de terceiros;
- *   2. fallback: total calculado da consulta × cotação global do servidor;
- *   3. sem dados/sem cotação → null (a mensagem mostra "—").
- */
+/** Converte o total confiável em KK usando a cotação atual do servidor. */
 export function resolveItemsValueRc(input: ResolveItemsValueInput): number | null {
-  const personalized = input.personalized;
-  if (personalized && typeof personalized === "object") {
-    const rc = Number(personalized.rc);
-    if (personalized.rc !== null && personalized.rc !== undefined && Number.isFinite(rc) && rc >= 0) {
-      return Math.floor(rc);
-    }
-    const kk = Number(personalized.kk);
-    if (personalized.kk !== null && personalized.kk !== undefined && Number.isFinite(kk) && kk >= 0) {
-      if (kk === 0) return 0; // total personalizado zero → 0 RC, com ou sem cotação
-      if (input.coinRate > 0) return computeItemRcCore(input.coinRate, kk);
-      // kk personalizado sem NENHUMA cotação: melhor o fallback nulo do que
-      // inventar conversão — cai para o padrão abaixo (mesma situação).
-    }
-  }
-  const fallbackKk = input.fallbackTotalKk;
-  if (fallbackKk !== null && fallbackKk !== undefined && Number.isFinite(Number(fallbackKk)) && Number(fallbackKk) >= 0) {
-    if (Number(fallbackKk) === 0) return 0;
-    if (input.coinRate > 0) return computeItemRcCore(input.coinRate, Number(fallbackKk));
-  }
-  return null;
+  const kk = input.personalized?.kk;
+  const total = typeof kk === "number" && Number.isFinite(kk) && kk >= 0
+    ? kk : input.fallbackTotalKk;
+  if (typeof total !== "number" || !Number.isFinite(total) || total < 0 || !Number.isFinite(input.coinRate) || input.coinRate <= 0) return null;
+  return computeItemRcCore(input.coinRate, total);
 }
 
 export interface TelegramEndingMessageInput {
@@ -419,6 +395,8 @@ export interface WatchCharacter {
    * é por usuário (bazaarItemValues) e o chamador o injeta no plano depois.
    */
   itemsValueRc?: number | null;
+  /** Total do espelho de itens, quando registrado pela versão atual. */
+  itemsValueKk?: number | null;
   /**
    * Campos de itens EMBUTIDOS na lista oficial (canal de quests) — base do
    * FALLBACK do "Valor dos Itens" quando o usuário não personalizou:
@@ -471,6 +449,8 @@ export function toWatchCharacter(raw: unknown): WatchCharacter {
     itemsValueRc: typeof data.itemsValueRc === "number" && Number.isFinite(data.itemsValueRc)
       ? Number(data.itemsValueRc)
       : null,
+    itemsValueKk: typeof data.itemsValueKk === "number" && Number.isFinite(data.itemsValueKk) && data.itemsValueKk >= 0
+      ? data.itemsValueKk : null,
     // Campos de itens EMBUTIDOS pela publicação (fallback do Valor dos
     // Itens). Ausência ≠ zero: sem itemsTotalKk numérico não há fallback.
     itemsTotalKk: typeof data.itemsTotalKk === "number" && Number.isFinite(data.itemsTotalKk)
