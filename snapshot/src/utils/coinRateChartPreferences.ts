@@ -2,11 +2,13 @@ import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { loadUIState, saveUIState } from "../storage";
 
 export type CoinRateChartView = "wave" | "step" | "points";
+export type CoinRateChartScale = "compact" | "standard" | "expanded";
 export type CoinRateChartPeriod = "all" | "7" | "30" | "90" | "365";
 export interface CoinRateChartPreferences {
   selected: string[];
   period: CoinRateChartPeriod;
   view: CoinRateChartView;
+  timeScale: CoinRateChartScale;
   updatedAt: number;
 }
 const periods = new Set(["all", "7", "30", "90", "365"]);
@@ -18,8 +20,9 @@ export function sanitizeCoinRateChartPreferences(raw: unknown): CoinRateChartPre
   const period = typeof value.period === "string" && periods.has(value.period) ? value.period as CoinRateChartPeriod : "all";
   // Preferências de builds anteriores permanecem legíveis sem reviver opções removidas.
   const view: CoinRateChartView = value.view === "wave" || value.view === "area" ? "wave" : value.view === "points" ? "points" : "step";
+  const timeScale: CoinRateChartScale = value.timeScale === "compact" || value.timeScale === "expanded" ? value.timeScale : "standard";
   const updatedAt = typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt >= 0 ? value.updatedAt : 0;
-  return {selected, period, view, updatedAt};
+  return {selected, period, view, timeScale, updatedAt};
 }
 function storageKey(uid: string): string { return `rubinot_rc_chart_preferences_${encodeURIComponent(uid)}`; }
 export function readCoinRateChartPreferences(uid: string, remote: unknown): CoinRateChartPreferences {

@@ -32,7 +32,7 @@ export interface CoinRateChartData {
 export function buildCoinRateChartData(rows: CoinRatePoint[], servers: string[], requestedStart: number | null, now: number, officialRates?: Record<string, number>): CoinRateChartData {
   if (!Number.isFinite(now) || now <= 0 || (requestedStart !== null && (!Number.isFinite(requestedStart) || requestedStart > now))) throw new Error("Período inválido.");
   const selected = new Set(servers);
-  const sorted = rows.filter(row => selected.has(row.server) && Number.isFinite(row.at) && row.at > 0 && row.at <= now && Number.isFinite(row.rate) && row.rate >= 0)
+  const sorted = rows.filter(row => selected.has(row.server) && Number.isFinite(row.at) && row.at > 0 && row.at <= now && Number.isFinite(new Date(row.at).getTime()) && Number.isFinite(row.rate) && row.rate >= 0)
     .slice().sort((a,b) => a.at - b.at || a.sequence - b.sequence);
   const start = requestedStart ?? (sorted[0]?.at ?? now);
   const times = Array.from(new Set([start, now, ...sorted.filter(row => row.at >= start).map(row => row.at)])).sort((a,b) => a-b);
@@ -109,4 +109,70 @@ export function buildCoinRateWavePath(points: Array<{x: number; y: number | null
     previousX = point.x; previousY = point.y;
   }
   return path;
+}
+
+/**
+ * Desvio padrão AMOSTRAL dos retornos de pares consecutivos reais divididos
+ * por sqrt(dias transcorridos). Exige ao menos dois retornos válidos. Zeros
+ * representam remoções e interrompem a sequência; timestamps iguais e
+ * intervalos não positivos são ignorados sem unir eventos não consecutivos.
+ */
+export function calculateCoinRateVolatility(rows: CoinRatePoint[], server: string, start: number, end: number): number | null {
+  const samples = rows.filter(row => row.server === server && Number.isFinite(row.at) && row.at >= start && row.at <= end)
+    .slice().sort((a, b) => a.at - b.at || a.sequence - b.sequence);
+  const returns: number[] = [];
+  for (let i = 1; i < samples.length; i++) {
+    const previous = samples[i - 1], current = samples[i];
+    const days = (current.at - previous.at) / 86_400_000;
+    if (!Number.isFinite(previous.rate) || !Number.isFinite(current.rate) || previous.rate <= 0 || current.rate <= 0 || !Number.isFinite(days) || days <= 0) continue;
+    const value = ((current.rate - previous.rate) / previous.rate * 100) / Math.sqrt(days);
+    if (Number.isFinite(value)) returns.push(value);
+  }
+  if (returns.length < 2) return null;
+  const mean = returns.reduce((sum, value) => sum + value, 0) / returns.length;
+  const variance = returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (returns.length - 1);
+  const volatility = Math.sqrt(variance);
+  return Number.isFinite(volatility) ? volatility : null;
+}
+
+/** Mediana das volatilidades calculáveis; pelo menos dois servidores. */
+export function medianCoinRateVolatility(values: Array<number | null>): number | null {
+  const valid = values.filter((value): value is number => value !== null && Number.isFinite(value) && value >= 0).sort((a,b) => a-b);
+  if (valid.length < 2) return null;
+  const middle = Math.floor(valid.length / 2);
+  return valid.length % 2 ? valid[middle] : valid[middle - 1] + (valid[middle] - valid[middle - 1]) / 2;
+}
+/** Faixa relativa: <75% da mediana = baixa; >125% = alta; demais = média. */
+export function classifyCoinRateVolatility(value: number | null, median: number | null): "Baixa" | "Média" | "Alta" | null {
+  if (value === null || median === null || !Number.isFinite(value) || !Number.isFinite(median) || value < 0 || median < 0) return null;
+  if (value < median * 0.75) return "Baixa";
+  if (value > median * 1.25) return "Alta";
+  return "Média";
+}
+export function classifyCoinRateTrend(value: number | null): "Alta" | "Queda" | "Lateral" | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  if (value >= -0.1 && value <= 0.1) return "Lateral";
+  return value > 0 ? "Alta" : "Queda";
+}
+export function calculateCoinRateIntensity(trend: number | null, volatility: number | null): number | null {
+  if (trend === null || volatility === null || !Number.isFinite(trend) || !Number.isFinite(volatility) || volatility <= 0) return null;
+  const value = Math.abs(trend) / volatility;
+  return Number.isFinite(value) ? value : null;
+}
+export function classifyCoinRateIntensity(value: number | null): "Fraca" | "Moderada" | "Forte" | "Muito forte / Brusca" | null {
+  if (value === null || !Number.isFinite(value) || value < 0) return null;
+  if (value < 0.25) return "Fraca";
+  if (value < 0.75) return "Moderada";
+  if (value <= 1.5) return "Forte";
+  return "Muito forte / Brusca";
+}
+
+/** Última alteração real dos servidores selecionados, sem depender do relógio local. */
+export function latestSelectedCoinRateTimestamp(rows: CoinRatePoint[], servers: string[]): number | null {
+  const selected = new Set(servers);
+  let latest: number | null = null;
+  for (const row of rows) {
+    if (selected.has(row.server) && Number.isFinite(row.at) && row.at > 0 && Number.isFinite(new Date(row.at).getTime()) && Number.isFinite(row.rate) && row.rate >= 0 && (latest === null || row.at > latest)) latest = row.at;
+  }
+  return latest;
 }
