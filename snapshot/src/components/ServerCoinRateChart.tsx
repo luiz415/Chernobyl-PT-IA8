@@ -1,20 +1,57 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { SERVER_OPTIONS, serverKey } from "../constants/servers";
+import { SERVER_OPTIONS, SERVER_PVP_TYPE_ORDER, getServerMeta, serverKey } from "../constants/servers";
 import { deleteCoinRateHistoryRecord, resetCoinRateHistory } from "../utils/bazaarCoinRates";
 import { continuousCoinRates, type CoinRateChange, type CoinRatePoint } from "../utils/coinRateTimeline";
-import { buildCoinRateChartData, formatCoinRateChartDate } from "../utils/coinRateChart";
+import { buildCoinRateChartData, buildCoinRateWavePath, calculateCoinRateRelativeTrend, formatCoinRateChartDate } from "../utils/coinRateChart";
 import type { BazaarCoinRates } from "../utils/bazaarCoinRates";
+import { useAuth } from "../context/AuthContext";
+import { ServerNameBadge } from "./ServerIdentity";
+import { persistCoinRateChartPreferences } from "../services/coinRateChartPreferencesService";
+import { readCoinRateChartPreferences, saveLocalCoinRateChartPreferences, sanitizeCoinRateChartPreferences, type CoinRateChartPreferences, type CoinRateChartPeriod, type CoinRateChartView } from "../utils/coinRateChartPreferences";
 
 const seriesColor = (index: number) => `hsl(${(index * 137.508 + 42) % 360} 85% 68%)`;
 const dateTime = (at: number) => new Date(at).toLocaleString("pt-BR", { timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) + `.${String(new Date(at).getUTCMilliseconds()).padStart(3, "0")}`;
 
 /** Gráfico específico de cotações: a extração genérica fica para um segundo caso real de uso. */
 export default function ServerCoinRateChart({onClose, onRetry, events, officialRates, error}: {onClose: () => void; onRetry: () => void; events: CoinRateChange[] | null; officialRates: BazaarCoinRates; error: boolean}) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const [period, setPeriod] = useState("all");
-  const [view, setView] = useState<"bar" | "area" | "line" | "step">("step");
+  const { currentUser, userProfile } = useAuth();
+  const uid = currentUser?.uid || "";
+  const [prefs, setPrefs] = useState(() => readCoinRateChartPreferences(uid, userProfile?.rcChartPreferences));
+  const prefsRef = useRef(prefs);
+  const pending = useRef<CoinRateChartPreferences | null>(null);
+  const prefTimer = useRef<number | null>(null);
+  const mounted = useRef(true);
+  const [prefsWarning, setPrefsWarning] = useState("");
+  const [localPrefsWarning, setLocalPrefsWarning] = useState("");
+  const flushPreferences = () => {
+    if (prefTimer.current !== null) { window.clearTimeout(prefTimer.current); prefTimer.current = null; }
+    const next = pending.current;
+    pending.current = null;
+    if (!next || !uid) return;
+    void persistCoinRateChartPreferences(uid, next).then(() => { if (mounted.current) setPrefsWarning(""); }).catch(() => { if (mounted.current) setPrefsWarning("Não foi possível sincronizar as preferências com o servidor."); });
+  };
+  useEffect(() => {
+    mounted.current = true;
+    const initial = readCoinRateChartPreferences(uid, userProfile?.rcChartPreferences);
+    prefsRef.current = initial;
+    setPrefs(initial);
+    return () => { mounted.current = false; flushPreferences(); };
+    // A identidade muda na troca de conta; atualizações normais do perfil
+    // não substituem os filtros que o usuário está editando no modal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid]);
+  const updatePrefs = (patch: Partial<CoinRateChartPreferences>) => {
+    const next = sanitizeCoinRateChartPreferences({...prefsRef.current, ...patch, updatedAt: Math.max(Date.now(), prefsRef.current.updatedAt + 1)});
+    prefsRef.current = next;
+    setPrefs(next);
+    setLocalPrefsWarning(saveLocalCoinRateChartPreferences(uid, next) ? "" : "Não foi possível salvar as preferências neste dispositivo.");
+    pending.current = next;
+    if (prefTimer.current !== null) window.clearTimeout(prefTimer.current);
+    prefTimer.current = window.setTimeout(flushPreferences, 700);
+  };
+  const { selected, period, view } = prefs;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 60_000); return () => window.clearInterval(timer); }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -46,8 +83,11 @@ export default function ServerCoinRateChart({onClose, onRetry, events, officialR
   const historyServers = useMemo(() => SERVER_OPTIONS.filter(name => rows.some(row => row.server === serverKey(name))), [rows]);
   const start = period === "all" ? null : now - Number(period) * 86400000;
   const data = useMemo(() => buildCoinRateChartData(rows, selected, start, now, officialRates), [rows, selected, start, now, officialRates]);
-  const values = data.series.flatMap(series => series.points.flatMap(point => point.rate === null ? [] : [point.rate]));
+  const observed = rows.filter(row => selected.includes(row.server) && row.at >= data.start && row.at <= data.end && row.rate > 0);
+  const values = view === "points" ? observed.map(row => row.rate) : data.series.flatMap(series => series.points.flatMap(point => point.rate === null ? [] : [point.rate]));
   const high = values.length ? values.reduce((max, value) => Math.max(max, value), 0) * 1.1 : 1;
+  const grouped = SERVER_PVP_TYPE_ORDER.map(category => ({category, series:data.series.filter(series => getServerMeta(nameOfServer(series.server))?.pvpType === category).sort((a,b) => nameOfServer(a.server).localeCompare(nameOfServer(b.server), "pt-BR"))})).filter(group => group.series.length > 0);
+  function nameOfServer(key: string) { return SERVER_OPTIONS.find(name => serverKey(name) === key) || key; }
   const x = (at: number) => data.end === data.start ? 410 : 80 + (at - data.start) * 650 / (data.end - data.start);
   const y = (value: number) => 300 - value / high * 250;
   const ticks = (data.end === data.start ? [data.start] : [0,1,2,3].map(i => data.start + (data.end - data.start) * i / 3)).filter((at,index,array) => array.findIndex(other => formatCoinRateChartDate(other) === formatCoinRateChartDate(at)) === index);
@@ -57,52 +97,62 @@ export default function ServerCoinRateChart({onClose, onRetry, events, officialR
       <header className="flex items-center justify-between border-b border-white/10 px-5 py-4"><div><h2 className="text-lg font-black text-amber-200">Gráfico / Histórico de RC</h2><p className="text-xs text-slate-400">Cotação em Coin (k) por 1000 RC · datas em UTC</p></div><button type="button" disabled={busy} onClick={onClose} aria-label="Fechar gráfico" className="rounded p-2 hover:bg-white/10"><X size={18}/></button></header>
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
         <div className="flex flex-wrap items-end gap-3 text-xs">
-          <label>Período <select value={period} onChange={e => setPeriod(e.target.value)} className="ml-2 rounded border border-white/20 bg-slate-900 p-2"><option value="all">Todo o histórico</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option><option value="365">Último ano</option></select></label>
-          <label>Visualização <select value={view} onChange={e => setView(e.target.value as "bar" | "area" | "line" | "step")} className="ml-2 rounded border border-white/20 bg-slate-900 p-2"><option value="bar">Barra</option><option value="area">Onda</option><option value="line">Linha</option><option value="step">Linha em degraus</option></select></label>
+          <label>Período <select value={period} onChange={e => updatePrefs({period:e.target.value as CoinRateChartPeriod})} className="ml-2 rounded border border-white/20 bg-slate-900 p-2"><option value="all">Todo o histórico</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option><option value="365">Último ano</option></select></label>
+          <label>Visualização <select value={view} onChange={e => updatePrefs({view:e.target.value as CoinRateChartView})} className="ml-2 rounded border border-white/20 bg-slate-900 p-2"><option value="wave">Onda</option><option value="step">Linha</option><option value="points">Ponto</option></select></label>
           <button type="button" disabled={busy || !events || error} onClick={() => setConfirmReset(true)} className="rounded border border-rose-500/50 px-3 py-2 text-rose-300 hover:bg-rose-500/10 disabled:opacity-40">Reset</button>
           <button type="button" disabled={busy || !events || error} onClick={() => setHistoryOpen(true)} className="rounded border border-sky-500/40 px-3 py-2 text-sky-200 hover:bg-sky-500/10 disabled:opacity-40">Histórico recente</button>
         </div>
+        {localPrefsWarning && <p role="status" className="mt-2 text-xs text-amber-300">{localPrefsWarning}</p>}
+        {prefsWarning && <p role="status" className="mt-2 text-xs text-amber-300">{prefsWarning}</p>}
         {message && <p role={message.ok ? "status" : "alert"} className={`mt-3 text-xs ${message.ok ? "text-emerald-300" : "text-rose-300"}`}>{message.text}</p>}
-        <p className="mt-3 text-xs text-slate-400">Os valores permanecem constantes até a próxima alteração; não há estimativas anteriores ao primeiro registro. Remoções interrompem a série. Datas e períodos em UTC. {view === "bar" ? "Barras agrupadas por intervalo de tempo." : view === "line" ? "A linha mostra trechos horizontais, sem interpolar mudanças." : ""}</p>
+        <p className="mt-3 text-xs text-slate-400">Não há estimativas anteriores ao primeiro registro; remoções interrompem a série. Datas e períodos em UTC. {view === "wave" ? "A curva é uma interpolação visual sem ultrapassar os valores observados; cálculos usam somente registros reais." : view === "step" ? "A linha mantém o valor até a próxima alteração." : "São exibidos somente registros históricos reais."}</p>
         {error ? <p role="alert" className="mt-4 text-rose-300">Não foi possível carregar o histórico. <button type="button" onClick={onRetry} className="underline">Tentar novamente</button></p> : !events ? <p className="mt-4 text-slate-400">Carregando histórico…</p> : <>
-          <fieldset className="mt-4 flex flex-wrap gap-x-4 gap-y-2 rounded-lg border border-white/10 p-3 text-xs"><legend className="px-1 text-slate-400">Servidores</legend>{available.map((name,index) => { const key = serverKey(name); return <label key={key} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={selected.includes(key)} onChange={e => setSelected(current => e.target.checked ? [...current,key] : current.filter(item => item !== key))}/><span style={{color:seriesColor(index)}}>●</span>{name}</label>; })}</fieldset>
+          <fieldset className="mt-4 flex flex-wrap gap-x-4 gap-y-2 rounded-lg border border-white/10 p-3 text-xs"><legend className="px-1 text-slate-400">Servidores</legend><button type="button" onClick={() => updatePrefs({selected:selected.length === available.length ? [] : available.map(serverKey)})} className="rounded border border-sky-500/40 px-2 py-1 font-bold text-sky-200 hover:bg-sky-500/10">{selected.length === available.length ? "Desmarcar todos" : "Selecionar todos"}</button>{available.map((name,index) => { const key = serverKey(name); return <label key={key} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={selected.includes(key)} onChange={e => updatePrefs({selected:e.target.checked ? [...selected,key] : selected.filter(item => item !== key)})}/><span style={{color:seriesColor(index)}}>●</span>{name}</label>; })}</fieldset>
           {!selected.length ? <p className="mt-8 text-center text-slate-400">Selecione um ou mais servidores.</p> : <>
             {!values.length ? <p className="mt-8 text-center text-slate-400">Nenhuma cotação histórica disponível para o período e os servidores selecionados.</p> :
             <div className="mt-4 overflow-x-auto rounded-xl border border-white/10 bg-black/20"><svg viewBox="0 0 800 365" className="w-full min-w-[600px]" role="img" aria-label="Evolução das cotações selecionadas, em Coin k por 1000 RC">
               {[0,1,2,3,4].map(i => {const value=high*i/4; return <g key={i}><line x1="80" x2="730" y1={y(value)} y2={y(value)} stroke="#475569" strokeDasharray="3 4"/><text x="70" y={y(value)+4} textAnchor="end" fill="#94a3b8" fontSize="10">{value.toLocaleString("pt-BR",{maximumFractionDigits:2})}</text></g>;})}
               {ticks.map(at => <text key={at} x={x(at)} y="325" textAnchor="middle" fill="#94a3b8" fontSize="10">{formatCoinRateChartDate(at)}</text>)}
-              {data.series.map((series, seriesIndex) => {
+              {data.series.map(series => {
                 const name=nameOf(series.server), color=seriesColor(available.findIndex(item => serverKey(item)===series.server));
-                if (view === "bar") return <g key={series.server}>{series.points.slice(0,-1).map((point,index) => {
-                  const next=series.points[index+1]; if(point.rate===null || next.at <= point.at) return null;
-                  const endAt=series.inconsistent && series.lastKnownAt !== null ? Math.min(next.at,series.lastKnownAt) : next.at;
-                  const left=x(point.at), width=Math.max(0,(x(endAt)-left)/data.series.length);
-                  return <rect key={point.at} x={left+width*seriesIndex} y={y(point.rate)} width={width} height={300-y(point.rate)} fill={color} fillOpacity="0.65"><title>{name}: {point.rate.toLocaleString("pt-BR")}k · vigente desde {point.sourceAt ? dateTime(point.sourceAt) : "—"} UTC</title></rect>;
-                })}</g>;
-                let step="", area="", startX=0, drawing=false;
-                for (const point of series.points) {
-                  const px=x(point.at);
-                  if (point.rate===null) {
-                    if(drawing) {const endX=series.inconsistent && series.lastKnownAt !== null ? Math.min(px,x(series.lastKnownAt)) : px; step+=` H${endX}`; area+=` H${endX} L${endX},300 L${startX},300 Z`; drawing=false;}
-                    continue;
+                if (view === "points") return <g key={series.server} fill={color}>{observed.filter(row => row.server === series.server).map((row,index) => <circle key={`${row.at}-${row.sequence}-${index}`} cx={x(row.at)} cy={y(row.rate)} r="4"><title>{name}: {row.rate.toLocaleString("pt-BR")}k · {dateTime(row.at)} UTC</title></circle>)}</g>;
+                // A onda usa somente alterações deste servidor e os limites
+                // visíveis. Curvas cúbicas monotônicas passam pelos dados e
+                // não introduzem máximos ou mínimos artificiais.
+                const plot = view === "wave" ? series.points.filter(point => point.at === data.start || point.at === data.end || point.sourceAt === point.at) : series.points;
+                let path = "";
+                if (view === "wave") {
+                  path = buildCoinRateWavePath(plot.map(point => ({
+                    x: point.rate === null && series.inconsistent && series.lastKnownAt !== null ? Math.min(x(point.at), x(series.lastKnownAt)) : x(point.at),
+                    y: point.rate === null ? null : y(point.rate),
+                  })));
+                } else {
+                  let drawing = false;
+                  for (const point of plot) {
+                    const px = x(point.at);
+                    if (point.rate === null) {
+                      if (drawing) { path += ` H${series.inconsistent && series.lastKnownAt !== null ? Math.min(px, x(series.lastKnownAt)) : px}`; drawing = false; }
+                    } else if (!drawing) { path += ` M${px},${y(point.rate)}`; drawing = true; }
+                    else path += ` H${px} V${y(point.rate)}`;
                   }
-                  const py=y(point.rate);
-                  if(!drawing) {step+=` M${px},${py}`; area+=` M${px},300 L${px},${py}`; startX=px; drawing=true;}
-                  else {step+=` H${px} V${py}`; area+=` H${px} V${py}`;}
                 }
-                if(drawing) area+=` L${x(data.end)},300 L${startX},300 Z`;
-                if(view==="line") return <g key={series.server} stroke={color} strokeWidth="2">{series.points.slice(0,-1).map((point,index)=> {
-                  const next=series.points[index+1]; const endAt=series.inconsistent && series.lastKnownAt !== null ? Math.min(next.at,series.lastKnownAt) : next.at; return point.rate===null ? null : <line key={point.at} x1={x(point.at)} x2={x(endAt)} y1={y(point.rate)} y2={y(point.rate)}><title>{name}: {point.rate.toLocaleString("pt-BR")}k · desde {point.sourceAt ? dateTime(point.sourceAt) : "—"} UTC</title></line>;
-                })}{series.points.filter(point=>point.rate!==null && point.sourceAt===point.at).map(point=><circle key={point.at} cx={x(point.at)} cy={y(point.rate!)} r="3" fill={color}><title>{name}: {point.rate!.toLocaleString("pt-BR")}k · {dateTime(point.at)} UTC</title></circle>)}</g>;
-                return <g key={series.server} stroke={color}>{view==="area" && <path d={area} fill={color} fillOpacity="0.17" stroke="none"/>}<path d={step} fill="none" strokeWidth="2"/>{series.points.filter(point=>point.rate!==null && point.sourceAt===point.at).map(point=><circle key={point.at} cx={x(point.at)} cy={y(point.rate!)} r="3" fill={color}><title>{name}: {point.rate!.toLocaleString("pt-BR")}k · {dateTime(point.at)} UTC</title></circle>)}</g>;
+                return <g key={series.server} stroke={color}><path d={path} fill="none" strokeWidth="2"/>{view === "step" && plot.filter(point=>point.rate!==null && point.sourceAt===point.at).map(point=><circle key={point.at} cx={x(point.at)} cy={y(point.rate!)} r="3" fill={color}><title>{name}: {point.rate!.toLocaleString("pt-BR")}k · {dateTime(point.at)} UTC</title></circle>)}</g>;
               })}
             </svg></div>}
             <section className="mt-5" aria-label="Relatório de valorização"><h3 className="font-bold text-amber-200">Valorização no período</h3><p className="mt-1 text-xs text-slate-400">{period === "all" ? "Referência: primeira cotação registrada de cada servidor." : `Referência: último valor conhecido em ${dateTime(data.start)} UTC.`} Valor atual: cotação oficial. Dados sem histórico suficiente não são estimados.</p>
-              <div className="mt-2 overflow-x-auto rounded-lg border border-white/10"><table className="w-full min-w-[580px] text-left text-xs"><thead className="bg-white/5 text-slate-400"><tr><th className="p-2">Servidor</th><th className="p-2">Inicial</th><th className="p-2">Atual</th><th className="p-2">Variação</th><th className="p-2">Percentual</th></tr></thead><tbody>{data.series.map(series=> {
-                const fmt=(value:number | null) => value===null ? "—" : `${value.toLocaleString("pt-BR",{maximumFractionDigits:2})}k`;
-                const sign=(value:number) => value>0 ? "+" : "";
-                return <tr key={series.server} className="border-t border-white/5"><td className="p-2 font-bold">{nameOf(series.server)}</td><td className="p-2">{fmt(series.initial)}</td><td className="p-2">{fmt(series.current)}</td><td className="p-2">{series.absolute===null ? "Dados insuficientes" : `${sign(series.absolute)}${fmt(series.absolute)}`}</td><td className="p-2">{series.percent===null ? "—" : `${sign(series.percent)}${series.percent.toLocaleString("pt-BR",{maximumFractionDigits:2})}% ${series.percent>0 ? "↑ Valorização" : series.percent<0 ? "↓ Desvalorização" : "Sem variação"}`}</td></tr>;
-              })}</tbody></table></div>
+              <div className="mt-3 overflow-x-auto rounded-xl border border-white/10 bg-black/20"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-white/5 text-[10px] uppercase tracking-wide text-slate-400"><tr><th className="p-3">Servidor</th><th className="p-3">Inicial</th><th className="p-3">Atual</th><th className="p-3">Variação</th><th className="p-3">Percentual</th><th className="p-3">Tendência</th></tr></thead><tbody>{grouped.map(group=><Fragment key={group.category}>
+                <tr className="border-t border-white/10 bg-white/[0.025]"><th colSpan={6} className="px-3 py-2 text-[10px] uppercase tracking-wider text-slate-400">{group.category}</th></tr>
+                {group.series.map(series=> {
+                  const fmt=(value:number | null) => value===null ? "—" : `${value.toLocaleString("pt-BR",{maximumFractionDigits:2})}k`;
+                  const sign=(value:number) => value>0 ? "+" : "";
+                  const tint=(value:number | null) => value === null || value === 0 ? "text-slate-400" : value > 0 ? "text-emerald-300" : "text-rose-300";
+                  const trend=calculateCoinRateRelativeTrend(rows, series.server, data.start, data.end);
+                  // Neutro somente quando o arredondamento a três casas mostra zero.
+                  const neutral=trend !== null && Math.abs(trend) < 0.0005;
+                  const trendText=trend === null ? "Dados insuficientes" : neutral ? "≈ 0,000%/dia" : `${trend>0 ? "+" : ""}${trend.toLocaleString("pt-BR",{minimumFractionDigits:3,maximumFractionDigits:3})}%/dia`;
+                  return <tr key={series.server} className="border-t border-white/5 hover:bg-white/[0.025]"><td className="p-3 font-bold"><ServerNameBadge server={nameOf(series.server)} /></td><td className="p-3 tabular-nums text-slate-300">{fmt(series.initial)}</td><td className="p-3 tabular-nums text-slate-200">{fmt(series.current)}</td><td className={`p-3 tabular-nums ${tint(series.absolute)}`}>{series.absolute===null ? "Dados insuficientes" : `${sign(series.absolute)}${fmt(series.absolute)}`}</td><td className={`p-3 tabular-nums ${tint(series.percent)}`}>{series.percent===null ? "—" : `${sign(series.percent)}${series.percent.toLocaleString("pt-BR",{maximumFractionDigits:2})}% ${series.percent>0 ? "↑" : series.percent<0 ? "↓" : ""}`}</td><td className="p-3"><span className={`inline-flex rounded-md border border-white/10 bg-white/[0.035] px-2 py-1 tabular-nums ${neutral ? "text-slate-400" : tint(trend)}`} title="Inclinação de regressão linear sobre os registros reais, normalizada pela média: percentual por dia.">{trend === null || neutral ? "" : trend > 0 ? "↑ " : "↓ "}{trendText}</span></td></tr>;
+                })}
+              </Fragment>)}</tbody></table></div><p className="mt-2 text-[10px] text-slate-500">Tendência: regressão linear dos registros reais no período, dividida pelo preço médio (% por dia); valores que arredondam a 0,000 são exibidos como aproximadamente zero. Não é a variação acumulada.</p>
               {data.series.some(series=>series.inconsistent) && <p className="mt-2 text-xs text-amber-300">A cotação atual diverge do último registro em pelo menos um servidor. A série termina no último registro e a variação fica indisponível para não inventar datas ou valores.</p>}
             </section>
           </>}

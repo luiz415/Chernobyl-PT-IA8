@@ -85,6 +85,8 @@ export interface UserProfile {
    * src/utils/serviceFormConfig.ts.
    */
   serviceFormConfig?: ServiceFormConfig;
+  /** Preferências pessoais do gráfico de RC (um campo no próprio perfil). */
+  rcChartPreferences?: import("../utils/coinRateChartPreferences").CoinRateChartPreferences;
 }
 export interface AuthNotification {
   id: string;

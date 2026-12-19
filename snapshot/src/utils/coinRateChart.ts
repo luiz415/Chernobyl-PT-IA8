@@ -66,3 +66,47 @@ export function formatCoinRateChartDate(at: number): string {
   const date = new Date(at);
   return `${String(date.getUTCDate()).padStart(2, "0")}/${String(date.getUTCMonth() + 1).padStart(2, "0")}/${String(date.getUTCFullYear()).slice(-2)}`;
 }
+
+/** Regressão dos eventos REAIS no período, normalizada pela média (%/dia). */
+export function calculateCoinRateRelativeTrend(rows: CoinRatePoint[], server: string, start: number, end: number): number | null {
+  const samples = rows.filter(row => row.server === server && Number.isFinite(row.at) && row.at >= start && row.at <= end && Number.isFinite(row.rate) && row.rate > 0)
+    .slice().sort((a,b) => a.at - b.at || a.sequence - b.sequence);
+  if (samples.length < 2) return null;
+  const origin = samples[0].at;
+  const xs = samples.map(sample => (sample.at - origin) / 86_400_000);
+  const meanX = xs.reduce((sum, x) => sum + x, 0) / xs.length;
+  const meanY = samples.reduce((sum, sample) => sum + sample.rate, 0) / samples.length;
+  let numerator = 0, denominator = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const dx = xs[i] - meanX;
+    numerator += dx * (samples[i].rate - meanY);
+    denominator += dx * dx;
+  }
+  if (!Number.isFinite(meanY) || meanY <= 0 || !Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) return null;
+  const result = numerator / denominator / meanY * 100;
+  return Number.isFinite(result) ? result : null;
+}
+
+/**
+ * Interpolação visual cúbica por trechos, monotônica entre os extremos: os
+ * controles ficam entre os dois valores, evitando novos picos/vales. null
+ * interrompe a curva; nenhum ponto interpolado é usado nos cálculos.
+ */
+export function buildCoinRateWavePath(points: Array<{x: number; y: number | null}>): string {
+  let path = "", drawing = false, previousX = 0, previousY = 0;
+  for (const point of points) {
+    if (!Number.isFinite(point.x) || (point.y !== null && !Number.isFinite(point.y))) throw new Error("Ponto de gráfico inválido.");
+    if (point.y === null) {
+      if (drawing) path += ` H${point.x}`;
+      drawing = false;
+      continue;
+    }
+    if (!drawing) { path += ` M${point.x},${point.y}`; drawing = true; }
+    else if (point.x > previousX && point.y !== previousY) {
+      const mid = (previousX + point.x) / 2;
+      path += ` C${mid},${previousY} ${mid},${point.y} ${point.x},${point.y}`;
+    } else path += ` L${point.x},${point.y}`;
+    previousX = point.x; previousY = point.y;
+  }
+  return path;
+}
