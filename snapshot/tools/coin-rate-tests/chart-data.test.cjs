@@ -1,0 +1,35 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript'),Module=require('node:module'),path=require('node:path');
+const file=path.resolve('src/utils/coinRateChart.ts'),mod=new Module(file,module);
+mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);
+const {buildCoinRateChartData:build,formatCoinRateChartDate:formatDate}=mod.exports;
+const row=(server,at,rate,sequence=0)=>({server,at,rate,sequence});
+const rows=[row('a',10,10),row('b',15,8),row('a',25,12),row('b',35,4),row('a',40,0),row('a',45,15),row('a',1000,999)];
+const data=build(rows,['a','b'],20,50);
+assert.deepEqual(data.times,[20,25,35,40,45,50]);
+assert.deepEqual(data.series[0].points.map(p=>p.rate),[10,12,12,null,15,15]);
+assert.deepEqual(data.series[1].points.map(p=>p.rate),[8,8,4,4,4,4]);
+assert.deepEqual([data.series[0].initial,data.series[0].current,data.series[0].absolute,data.series[0].percent],[10,15,5,50]);
+assert.deepEqual([data.series[1].initial,data.series[1].current,data.series[1].absolute,data.series[1].percent],[8,4,-4,-50]);
+const insufficient=build([row('a',30,5)],['a'],20,50).series[0];
+assert.equal(insufficient.initial,null); assert.equal(insufficient.current,5); assert.equal(insufficient.percent,null);
+const removed=build([row('a',10,0),row('a',30,5),row('a',40,0)],['a'],20,50).series[0];
+assert.equal(removed.initial,null); assert.equal(removed.current,null); assert.equal(removed.percent,null);
+const all=build([row('a',20,4),row('a',30,4),row('b',10,1),row('b',40,2)],['a','b'],null,50);
+assert.equal(all.start,10);assert.equal(all.series[0].points[0].rate,null);assert.equal(all.series[0].initial,4);assert.equal(all.series[0].percent,0);
+const same=build([row('a',10,1),row('a',20,2,0),row('a',20,3,1)],['a'],10,30).series[0];
+assert.equal(same.points.find(x=>x.at===20).rate,3);
+assert.throws(()=>build([],[],60,50),/inválido/);
+const mismatch=build([row('a',10,1),row('a',20,2)],['a'],10,30,{a:3}).series[0];
+assert.equal(mismatch.current,3); assert.equal(mismatch.inconsistent,true); assert.equal(mismatch.percent,null); assert.equal(mismatch.lastKnownAt,20); assert.equal(mismatch.points.find(p=>p.at===20).rate,2); assert.equal(mismatch.points.find(p=>p.at===30).rate,null);
+const matched=build([row('a',10,1),row('a',20,2)],['a'],10,30,{a:2}).series[0];
+assert.equal(matched.inconsistent,false); assert.equal(matched.percent,100);
+
+assert.equal(formatDate(Date.parse('2026-12-03T23:59:59Z')),'03/12/26');
+const constant=build([row('a',10,2)],['a'],20,50,{a:2}).series[0];
+assert.equal(constant.initial,2); assert.equal(constant.current,2); assert.equal(constant.percent,0);
+const removedAtStart=build([row('a',10,2),row('a',20,0),row('a',30,3)],['a'],20,50,{a:3}).series[0];
+assert.equal(removedAtStart.initial,null); assert.equal(removedAtStart.percent,null);
+const noHistory=build([],['a'],20,50,{a:4}).series[0];
+assert.equal(noHistory.current,4); assert.equal(noHistory.initial,null); assert.equal(noHistory.percent,null);
+
+console.log('Gráficos RC: tempo comum, último valor, remoções, histórico insuficiente e variações OK');
