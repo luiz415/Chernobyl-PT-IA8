@@ -66,6 +66,24 @@ service cloud.firestore {
         && request.resource.data.rates is map;
       allow update, delete: if false;
     }
+    // Histórico novo por servidor; arquivos são criados quando a página ativa
+    // atinge o limite. Exclusão e Reset ainda não são permitidos.
+    match /appSettings/global/coinRateHistoryByServer/{server} {
+      allow read: if isApproved();
+      allow create, update: if isBoss()
+        && request.resource.data.keys().hasOnly(['server', 'entries'])
+        && request.resource.data.server == server
+        && request.resource.data.entries is map;
+      allow delete: if false;
+    }
+    match /appSettings/global/coinRateHistoryArchives/{archive} {
+      allow read: if isApproved();
+      allow create: if isBoss()
+        && request.resource.data.keys().hasOnly(['server', 'entries'])
+        && request.resource.data.server is string
+        && request.resource.data.entries is map;
+      allow update, delete: if false;
+    }
     match /users/{userId} {
       allow read: if isAuth();
       allow create: if request.resource.data.keys().hasOnly([

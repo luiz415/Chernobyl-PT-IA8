@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { SERVER_OPTIONS, serverKey } from "../constants/servers";
-import { fetchCoinRateTimeline, readLocalCoinRateHistory } from "../utils/bazaarCoinRates";
+import { fetchCoinRateTimeline } from "../utils/bazaarCoinRates";
 import { continuousCoinRates, type CoinRateChange } from "../utils/coinRateTimeline";
 
 const seriesColor = (index: number) => `hsl(${(index * 137.508 + 42) % 360} 85% 68%)`;
@@ -26,15 +26,7 @@ export default function ServerCoinRateChart({onClose}: {onClose: () => void}) {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [historyOpen, onClose]);
-  const rows = useMemo(() => {
-    const legacy: CoinRateChange[] = [];
-    for (const [server, entry] of Object.entries(readLocalCoinRateHistory())) {
-      const first = Math.min(...(events || []).filter(event => event.rates && Object.prototype.hasOwnProperty.call(event.rates, server)).map(event => event.at));
-      if (entry.prevUpdatedAt && entry.prevUpdatedAt < first && entry.prevRate !== undefined) legacy.push({at: entry.prevUpdatedAt, rates: {[server]: entry.prevRate}});
-      if (entry.updatedAt && entry.updatedAt < first) legacy.push({at: entry.updatedAt, rates: {[server]: entry.rate}});
-    }
-    return continuousCoinRates([...legacy, ...(events || [])]);
-  }, [events]);
+  const rows = useMemo(() => continuousCoinRates(events || []), [events]);
   const available = useMemo(() => SERVER_OPTIONS.filter(name => rows.some(row => row.server === serverKey(name))), [rows]);
   const start = period === "all" ? -Infinity : Date.now() - Number(period) * 86400000;
   const shown = rows.filter(row => selected.includes(row.server) && row.at >= start);
@@ -55,7 +47,7 @@ export default function ServerCoinRateChart({onClose}: {onClose: () => void}) {
           <label>Visualização <select value={view} onChange={e => setView(e.target.value as "step" | "points")} className="ml-2 rounded border border-white/20 bg-slate-900 p-2"><option value="step">Linha em degraus</option><option value="points">Pontos</option></select></label>
           <button type="button" onClick={() => setHistoryOpen(true)} className="rounded border border-sky-500/40 px-3 py-2 text-sky-200 hover:bg-sky-500/10">Histórico recente</button>
         </div>
-        <p className="mt-3 text-xs text-slate-400">Cada ponto é uma alteração registrada; a linha em degraus não interpola valores. Remoções interrompem a linha. Registros antigos sem data não podem ser reconstruídos.</p>
+        <p className="mt-3 text-xs text-slate-400">Cada ponto é uma alteração registrada; a linha em degraus não interpola valores. Remoções interrompem a linha. O histórico novo começa com as alterações registradas nesta versão.</p>
         {error ? <p role="alert" className="mt-4 text-rose-300">Não foi possível carregar o histórico. Feche e abra o gráfico para tentar novamente.</p> : !events ? <p className="mt-4 text-slate-400">Carregando histórico…</p> : !available.length ? <p className="mt-4 text-slate-400">Nenhuma alteração histórica registrada.</p> : <>
           <fieldset className="mt-4 flex flex-wrap gap-x-4 gap-y-2 rounded-lg border border-white/10 p-3 text-xs"><legend className="px-1 text-slate-400">Servidores</legend>{available.map((name,index) => { const key = serverKey(name); return <label key={key} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={selected.includes(key)} onChange={e => setSelected(current => e.target.checked ? [...current,key] : current.filter(item => item !== key))}/><span style={{color:seriesColor(index)}}>●</span>{name}</label>; })}</fieldset>
           {!selected.length ? <p className="mt-8 text-center text-slate-400">Selecione um ou mais servidores.</p> : !values.length ? <p className="mt-8 text-center text-slate-400">Nenhum valor positivo no período selecionado.</p> : <>

@@ -2,6 +2,7 @@
 export interface CoinRateChange {
   at: number;
   rates: Record<string, number>;
+  reference?: { server: string; collection: "active" | "archive"; documentId: string; entryId: string };
 }
 export interface DailyCoinRate {
   day: string; // UTC, YYYY-MM-DD
@@ -34,13 +35,14 @@ export interface CoinRatePoint {
   rate: number;
   at: number;
   sequence: number;
+  reference?: CoinRateChange["reference"];
 }
 export function continuousCoinRates(events: CoinRateChange[]): CoinRatePoint[] {
   const points: CoinRatePoint[] = [];
   events.forEach((event, sequence) => {
     if (!Number.isFinite(event.at) || event.at <= 0 || !Number.isFinite(new Date(event.at).getTime()) || !event.rates || typeof event.rates !== "object") return;
     for (const [server, rate] of Object.entries(event.rates)) {
-      if (server && typeof rate === "number" && Number.isFinite(rate) && rate >= 0) points.push({server, rate, at: event.at, sequence});
+      if (server && typeof rate === "number" && Number.isFinite(rate) && rate >= 0) points.push({server, rate, at: event.at, sequence, reference: event.reference});
     }
   });
   return points.sort((a, b) => a.at - b.at || a.sequence - b.sequence || a.server.localeCompare(b.server));

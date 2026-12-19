@@ -38,6 +38,7 @@ import { serverKey } from "../constants/servers";
 import { db, isSimulationMode, getDoc, updateDoc } from "../firebase/config";
 import { collection, doc, getDocs, runTransaction, serverTimestamp, Timestamp } from "firebase/firestore";
 import type { CoinRateChange } from "./coinRateTimeline";
+import { appendCoinRateChange, type CoinRateHistoryPage, MAX_HISTORY_PAGE_ENTRIES, MAX_HISTORY_PAGE_JSON_BYTES } from "./coinRateHistoryRecords";
 
 /** Mapa chave-do-servidor (serverKey) → cotação em k por 1000 RC. */
 export type BazaarCoinRates = Record<string, number>;
@@ -73,7 +74,10 @@ const SERVER_COIN_RATE_HISTORY_LOCAL_KEY = "rubinot_server_coin_rate_history_glo
 /** Durabilidade no modo simulação (sem Firestore). */
 const SIM_STORE_KEY = "tibia_sim_server_coin_rates";
 const SIM_HISTORY_KEY = "tibia_sim_server_coin_rate_history";
-const SIM_TIMELINE_KEY = "tibia_sim_server_coin_rate_timeline";
+const SIM_TIMELINE_V2_KEY = "tibia_sim_server_coin_rate_timeline_v2";
+const HISTORY_ACTIVE = "coinRateHistoryByServer";
+const HISTORY_ARCHIVES = "coinRateHistoryArchives";
+type SimHistory = Record<string, {active: CoinRateHistoryPage; archives: CoinRateHistoryPage[]}>;
 
 /**
  * Evento DOM disparado sempre que o espelho local muda (gravação local ou
@@ -294,37 +298,72 @@ export async function fetchCoinRates(uid?: string): Promise<BazaarCoinRates> {
 
 // A transação atualiza as cotações e cria um evento imutável atomicamente;
 // falhas não alteram o espelho local. O histórico só é lido ao abrir o gráfico.
-/** Carrega eventos apenas quando o gráfico é aberto; nenhuma leitura contínua. */
+/** O novo histórico começa vazio; os eventos antigos não são migrados. */
 export async function fetchCoinRateTimeline(): Promise<CoinRateChange[]> {
-  if (isSimulationMode || !db) return loadUIState<CoinRateChange[]>(SIM_TIMELINE_KEY, []);
-  const snapshot = await getDocs(collection(db, "appSettings", "global", "coinRateChanges"));
-  return snapshot.docs.map(d => {
-    const data = d.data();
-    return { at: data.at instanceof Timestamp ? data.at.toMillis() : Number(data.at), rates: data.rates } as CoinRateChange;
-  });
+  if (isSimulationMode || !db) {
+    const history = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
+    return Object.entries(history).flatMap(([server, pages]) =>
+      [...pages.archives.map((page, index) => ({page, collection: "archive" as const, documentId: String(index)})),
+        {page: pages.active, collection: "active" as const, documentId: server}]
+        .flatMap(({page, collection, documentId}) => page.entries.map(entry => ({
+          at: entry.at, rates: {[server]: entry.rate}, reference: {server, collection, documentId, entryId: entry.id},
+        }))));
+  }
+  const [active, archives] = await Promise.all([
+    getDocs(collection(db, "appSettings", "global", HISTORY_ACTIVE)),
+    getDocs(collection(db, "appSettings", "global", HISTORY_ARCHIVES)),
+  ]);
+  const result: CoinRateChange[] = [];
+  for (const snapshot of [active, archives]) for (const item of snapshot.docs) {
+    const data = item.data();
+    if (typeof data.server !== "string" || !data.entries || typeof data.entries !== "object" || Array.isArray(data.entries)) continue;
+    for (const [entryId, entry] of Object.entries(data.entries) as Array<[string, {at?: unknown; rate?: unknown}]>) {
+      if (!entry || typeof entry !== "object") continue;
+      const at = entry.at instanceof Timestamp ? entry.at.toMillis() : Number(entry.at);
+      if (Number.isFinite(at) && at > 0 && typeof entry.rate === "number" && Number.isFinite(entry.rate) && entry.rate >= 0) result.push({
+        at, rates: {[data.server]: entry.rate},
+        reference: {server: data.server, collection: snapshot === active ? "active" : "archive", documentId: item.id, entryId},
+      });
+    }
+  }
+  return result;
 }
 
 export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remoteOk: boolean }> {
   const clean = sanitizeCoinRates(rates);
   const before = readLocalCoinRates();
-  const changed = new Set([...Object.keys(before), ...Object.keys(clean)]);
   const edits: BazaarCoinRates = {};
-  for (const key of changed) if ((before[key] || 0) !== (clean[key] || 0)) edits[key] = clean[key] || 0;
+  for (const key of new Set([...Object.keys(before), ...Object.keys(clean)])) {
+    if ((before[key] || 0) !== (clean[key] || 0)) edits[key] = clean[key] || 0;
+  }
   if (!Object.keys(edits).length) return { remoteOk: true };
   const at = Date.now();
   if (isSimulationMode || !db) {
-    const history = buildNextCoinRateHistory(readLocalCoinRateHistory(), before, clean, at);
-    const timeline = loadUIState<CoinRateChange[]>(SIM_TIMELINE_KEY, []);
-    saveUIState(SIM_TIMELINE_KEY, [...timeline, {at, rates: edits}]);
+    const history = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
+    const updated: SimHistory = {...history};
+    for (const [server, rate] of Object.entries(edits)) {
+      const pages = updated[server] || {active:{entries:[]}, archives:[]};
+      const id = globalThis.crypto?.randomUUID?.() ?? `sim_${at}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
+      const append = appendCoinRateChange(pages.active, {id, at, rate});
+      updated[server] = {active:append.active, archives:append.archive ? [...pages.archives, append.archive] : pages.archives};
+    }
+    const summary = buildNextCoinRateHistory(readLocalCoinRateHistory(), before, clean, at);
+    saveUIState(SIM_TIMELINE_V2_KEY, updated);
     saveUIState(SIM_STORE_KEY, clean);
-    saveUIState(SIM_HISTORY_KEY, history);
-    writeLocalCoinRateHistory(history);
+    saveUIState(SIM_HISTORY_KEY, summary);
+    writeLocalCoinRateHistory(summary);
     writeLocalCoinRates(clean);
     return { remoteOk: true };
   }
   try {
     const ref = doc(db, "appSettings", "global");
-    const eventRef = doc(collection(ref, "coinRateChanges"));
+    const activeCollection = collection(ref, HISTORY_ACTIVE);
+    const archiveCollection = collection(ref, HISTORY_ARCHIVES);
+    const refs = Object.fromEntries(Object.keys(edits).map(server => [server, {
+      active: doc(activeCollection, server),
+      archive: doc(archiveCollection),
+      eventId: doc(archiveCollection).id,
+    }]));
     const result = await runTransaction(db, async transaction => {
       const snap = await transaction.get(ref);
       const data = snap.exists() ? snap.data() : {};
@@ -336,15 +375,26 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
         actual[key] = value;
         if (value > 0) next[key] = value; else delete next[key];
       }
-      const history = buildNextCoinRateHistory(sanitizeCoinRateHistory(data.serverCoinRateHistory), remote, next, at);
-      if (Object.keys(actual).length) {
-        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: history});
-        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: history});
-        transaction.set(eventRef, {at: serverTimestamp(), rates: actual});
+      // Firestore exige que todas as leituras antecedam todas as gravações.
+      const pages = await Promise.all(Object.keys(actual).map(async server => ({server, snap: await transaction.get(refs[server].active)})));
+      const summary = buildNextCoinRateHistory(sanitizeCoinRateHistory(data.serverCoinRateHistory), remote, next, at);
+      for (const {server, snap: pageSnap} of pages) {
+        const page = pageSnap.exists() ? pageSnap.data() : {server, entries:{}};
+        if (page.server !== server || !page.entries || typeof page.entries !== "object" || Array.isArray(page.entries)) throw new Error("Histórico de servidor inválido.");
+        const entries = page.entries as Record<string, unknown>;
+        const needsArchive = Object.keys(entries).length >= MAX_HISTORY_PAGE_ENTRIES || new TextEncoder().encode(JSON.stringify(entries)).length >= MAX_HISTORY_PAGE_JSON_BYTES - 1024;
+        if (needsArchive) transaction.set(refs[server].archive, {server, entries});
+        const nextEntries = needsArchive ? {} : {...entries};
+        nextEntries[refs[server].eventId] = {at: serverTimestamp(), rate: actual[server]};
+        transaction.set(refs[server].active, {server, entries:nextEntries});
       }
-      return {next, history};
+      if (pages.length) {
+        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: summary});
+        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: summary});
+      }
+      return {next, summary};
     });
-    writeLocalCoinRateHistory(result.history);
+    writeLocalCoinRateHistory(result.summary);
     writeLocalCoinRates(result.next);
     return { remoteOk: true };
   } catch {
