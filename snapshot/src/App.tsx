@@ -34,7 +34,7 @@ import { appendQuestStatusHistory } from "./utils/questStatusHistory";
 // .serverCoinRates, espelhada em localStorage) compartilhada pelo modal
 // "RC Servidores", pela Lista de Itens do Bazaar e por todos os cálculos
 // kk ⇄ RC. Substitui a antiga taxa fixa única e as taxas por usuário.
-import { getServerCoinRate, readLocalCoinRates, sanitizeCoinRateHistory, sanitizeCoinRates, writeLocalCoinRateHistory, writeLocalCoinRates } from "./utils/bazaarCoinRates";
+import { SERVER_COIN_RATE_HISTORY_EVENT, getServerCoinRate, readLocalCoinRates, sanitizeCoinRateHistory, sanitizeCoinRates, writeLocalCoinRateHistory, writeLocalCoinRates } from "./utils/bazaarCoinRates";
 import { sanitizeExpectedProfitValues, writeLocalExpectedProfitValues } from "./utils/expectedProfit";
 import { reconcileExpectedProfitIntoWatchedLists } from "./utils/bazaarWatchedItems";
 import { applySanguineOutcomeToOwnServices, fetchAllSharedServicesAsWaiting, isServiceProbablyDone, readAllSharedServicesCache, readServiceRequestsCache, readSharedServicesCache, replaceOwnerSharedServicesInWaitingCache } from "./services/sharedServicesService";
@@ -650,8 +650,14 @@ export default function App() {
     initializeGlobalSettings();
 
     // Listener único para todos os usuários
+    let previousCoinHistoryRevision: string | undefined;
     const unsub = onSnapshot(doc(db, "appSettings", "global"), (snap) => {
       const data = snap.exists() ? snap.data() : {};
+      const coinHistoryRevision = JSON.stringify(data.coinRateHistoryRevision ?? null);
+      if (previousCoinHistoryRevision !== undefined && coinHistoryRevision !== previousCoinHistoryRevision) {
+        window.dispatchEvent(new Event(SERVER_COIN_RATE_HISTORY_EVENT));
+      }
+      previousCoinHistoryRevision = coinHistoryRevision;
       const loggerInterval = data.firestoreLoggerSendIntervalSeconds === 300 || data.firestoreLoggerSendIntervalSeconds === 600 ? data.firestoreLoggerSendIntervalSeconds : 120;
       const idleTimeoutMinutes = typeof data.idleModeTimeoutMinutes === "number" && data.idleModeTimeoutMinutes > 0 ? Math.max(1, Math.min(1440, Math.floor(data.idleModeTimeoutMinutes))) : 30;
       const newSettings = {

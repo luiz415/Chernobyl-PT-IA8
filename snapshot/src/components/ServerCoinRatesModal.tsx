@@ -4,13 +4,15 @@ import { X, Coins, Globe, Check, RotateCcw } from "lucide-react";
 import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { ServerNameBadge } from "./ServerIdentity";
 import ServerCoinRateChart from "./ServerCoinRateChart";
+import { continuousCoinRates, type CoinRateChange } from "../utils/coinRateTimeline";
 import {
   SERVER_COIN_RATES_EVENT,
+  SERVER_COIN_RATE_HISTORY_EVENT,
+  fetchCoinRateTimeline,
   coinRateText,
   getServerCoinRate,
   parseCoinRateInput,
   persistCoinRates,
-  readLocalCoinRateHistory,
   readLocalCoinRates,
   type BazaarCoinRates,
   type ServerCoinRateHistory,
@@ -28,9 +30,8 @@ import {
 // • "Coin (k)" = quantos k equivalem a 1000 RC (convenção histórica).
 // • Campo vazio = cotação NÃO CONFIGURADA (os cálculos exibem "—"; nunca
 //   inventamos conversão nem herdamos de outro servidor).
-// • Salvar grava o mapa COMPLETO uma única vez (uma gravação por clique —
-//   sem writes redundantes); o backend (Security Rules de appSettings)
-//   garante que apenas o Boss consegue gravar.
+// • Salvar usa uma transação para as cotações e páginas históricas dos
+//   servidores alterados; o backend restringe as gravações ao Boss.
 // ============================================================================
 
 // Validação e formatação da cotação: FONTE ÚNICA em utils/bazaarCoinRates
@@ -60,17 +61,35 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   // appSettings/global do App). O evento cobre alterações feitas em OUTRO
   // local (ex.: Lista de Itens aberta em paralelo ou outro dispositivo).
   const [savedRates, setSavedRates] = useState<BazaarCoinRates>(() => readLocalCoinRates());
-  // Histórico de alterações por servidor (54ª) — mesma fonte/espelho; o
-  // MESMO evento das taxas sinaliza a releitura dos dois.
-  const [savedHistory, setSavedHistory] = useState<ServerCoinRateHistory>(() => readLocalCoinRateHistory());
+  // O resumo é derivado do histórico novo: uma exclusão nunca deixa dados
+  // apagados aparecendo nas colunas Atual/Anterior do modal.
+  const [historyEvents, setHistoryEvents] = useState<CoinRateChange[] | null>(null);
+  const [historyError, setHistoryError] = useState(false);
+  const [historyReload, setHistoryReload] = useState(0);
   useEffect(() => {
-    const refresh = () => {
-      setSavedRates(readLocalCoinRates());
-      setSavedHistory(readLocalCoinRateHistory());
-    };
-    window.addEventListener(SERVER_COIN_RATES_EVENT, refresh);
-    return () => window.removeEventListener(SERVER_COIN_RATES_EVENT, refresh);
-  }, []);
+    let active = true;
+    let request = 0;
+    const refreshRates = () => setSavedRates(readLocalCoinRates());
+    const refreshHistory = () => { const id = ++request; void fetchCoinRateTimeline().then(data => { if (active && id === request) { setHistoryEvents(data); setHistoryError(false); } }).catch(() => { if (active && id === request) { setHistoryEvents(null); setHistoryError(true); } }); };
+    refreshHistory();
+    window.addEventListener(SERVER_COIN_RATES_EVENT, refreshRates);
+    window.addEventListener(SERVER_COIN_RATE_HISTORY_EVENT, refreshHistory);
+    return () => { active = false; window.removeEventListener(SERVER_COIN_RATES_EVENT, refreshRates); window.removeEventListener(SERVER_COIN_RATE_HISTORY_EVENT, refreshHistory); };
+  }, [historyReload]);
+  const savedHistory = useMemo<ServerCoinRateHistory>(() => {
+    const byServer: ServerCoinRateHistory = {};
+    const rows = continuousCoinRates(historyEvents || []);
+    for (const server of SERVER_OPTIONS) {
+      const key = serverKey(server);
+      const items = rows.filter(row => row.server === key);
+      const latest = items[items.length - 1];
+      const current = getServerCoinRate(savedRates, server);
+      const latestMatches = latest && latest.rate === current;
+      const previous = latestMatches ? items[items.length - 2] : latest;
+      if (latest) byServer[key] = {rate: current, updatedAt: latestMatches ? latest.at : 0, ...(previous ? {prevRate:previous.rate, prevUpdatedAt:previous.at} : {})};
+    }
+    return byServer;
+  }, [historyEvents, savedRates]);
 
   // Rascunho de edição por servidor (texto pt-BR). Inicializado UMA vez com
   // os valores salvos; o que o Boss digitar prevalece até Salvar/Restaurar.
@@ -152,7 +171,6 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
       setChartVersion(current => current + 1);
       const actual = readLocalCoinRates();
       setSavedRates(actual);
-      setSavedHistory(readLocalCoinRateHistory());
       setDrafts(Object.fromEntries(SERVER_OPTIONS.map(server => [server, rateText(getServerCoinRate(actual, server))])));
       setTouched({});
       setSavedFlash(true);
@@ -191,7 +209,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
         {/* Lista de servidores */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
           <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
-          {showChart && <ServerCoinRateChart key={chartVersion} onClose={() => setShowChart(false)} />}
+          {showChart && <ServerCoinRateChart key={chartVersion} events={historyEvents} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
           {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
             {SERVER_OPTIONS.map(server => {
@@ -258,7 +276,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
         {/* Rodapé — ações */}
         <div className="px-4 py-2.5 border-t border-white/5 bg-black/30 flex items-center gap-2 flex-shrink-0">
           <p className="flex-1 text-[9px] text-slate-500 leading-snug">
-            Salvar grava tudo de uma vez e sincroniza todos os dispositivos.
+            Salvar sincroniza as cotações e o histórico entre dispositivos.
           </p>
           <button
             type="button"

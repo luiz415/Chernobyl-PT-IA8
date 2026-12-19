@@ -36,9 +36,9 @@
 import { loadUIState, saveUIState } from "../storage";
 import { serverKey } from "../constants/servers";
 import { db, isSimulationMode, getDoc, updateDoc } from "../firebase/config";
-import { collection, doc, getDocs, runTransaction, serverTimestamp, Timestamp } from "firebase/firestore";
+import { collection, doc, getDocs, getDocsFromServer, query, limit, runTransaction, serverTimestamp, Timestamp, deleteField, FieldPath } from "firebase/firestore";
 import type { CoinRateChange } from "./coinRateTimeline";
-import { appendCoinRateChange, type CoinRateHistoryPage, MAX_HISTORY_PAGE_ENTRIES, MAX_HISTORY_PAGE_JSON_BYTES } from "./coinRateHistoryRecords";
+import { appendCoinRateChange, removeCoinRateChange, type CoinRateHistoryPage, MAX_HISTORY_PAGE_ENTRIES, MAX_HISTORY_PAGE_JSON_BYTES } from "./coinRateHistoryRecords";
 
 /** Mapa chave-do-servidor (serverKey) → cotação em k por 1000 RC. */
 export type BazaarCoinRates = Record<string, number>;
@@ -296,8 +296,8 @@ export async function fetchCoinRates(uid?: string): Promise<BazaarCoinRates> {
   }
 }
 
-// A transação atualiza as cotações e cria um evento imutável atomicamente;
-// falhas não alteram o espelho local. O histórico só é lido ao abrir o gráfico.
+// A transação atualiza as cotações e registra eventos por servidor;
+// falhas não alteram o espelho local. O histórico é lido ao abrir o modal.
 /** O novo histórico começa vazio; os eventos antigos não são migrados. */
 export async function fetchCoinRateTimeline(): Promise<CoinRateChange[]> {
   if (isSimulationMode || !db) {
@@ -329,6 +329,105 @@ export async function fetchCoinRateTimeline(): Promise<CoinRateChange[]> {
   return result;
 }
 
+/** Notifica modais desta sessão após a alteração confirmada do histórico. */
+export const SERVER_COIN_RATE_HISTORY_EVENT = "rubinot:coin-rate-history-updated";
+function notifyCoinRateHistoryChanged(): void {
+  try { window.dispatchEvent(new Event(SERVER_COIN_RATE_HISTORY_EVENT)); } catch { /* sem DOM */ }
+}
+
+/** Remove exatamente o evento selecionado, sem tocar a cotação atual. */
+export async function deleteCoinRateHistoryRecord(point: import("./coinRateTimeline").CoinRatePoint): Promise<void> {
+  const ref = point.reference;
+  if (!ref || !Number.isFinite(point.at) || point.at <= 0 || !Number.isFinite(point.rate) || point.rate < 0 || ref.server !== point.server || !ref.documentId || !ref.entryId || ref.documentId.includes("/") || ref.entryId.includes("/") || (ref.collection !== "active" && ref.collection !== "archive") || (ref.collection === "active" && ref.documentId !== ref.server)) throw new Error("Referência histórica inválida.");
+  if (isSimulationMode || !db) {
+    const history = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
+    const pages = history[ref.server];
+    if (!pages) throw new Error("Registro não encontrado; atualize o histórico.");
+    const archiveIndex = Number(ref.documentId);
+    const page = ref.collection === "active" ? pages.active : (Number.isSafeInteger(archiveIndex) && archiveIndex >= 0 ? pages.archives[archiveIndex] : undefined);
+    if (!page) throw new Error("Página não encontrada; atualize o histórico.");
+    const updated = removeCoinRateChange(page, {id:ref.entryId, at:point.at, rate:point.rate});
+    const archives = [...pages.archives];
+    if (ref.collection === "archive") archives[archiveIndex] = updated;
+    saveUIState(SIM_TIMELINE_V2_KEY, {...history, [ref.server]: {active:ref.collection === "active" ? updated : pages.active, archives}});
+    const check = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
+    const stored = check[ref.server];
+    const storedPage = ref.collection === "active" ? stored?.active : stored?.archives[archiveIndex];
+    if (!storedPage || storedPage.entries.some(entry => entry.id === ref.entryId)) throw new Error("Não foi possível salvar a exclusão neste dispositivo.");
+    notifyCoinRateHistoryChanged();
+    return;
+  }
+  const collectionName = ref.collection === "active" ? HISTORY_ACTIVE : HISTORY_ARCHIVES;
+  const documentRef = doc(db, "appSettings", "global", collectionName, ref.documentId);
+  await runTransaction(db, async transaction => {
+    const snap = await transaction.get(documentRef);
+    if (!snap.exists()) throw new Error("Página não encontrada; atualize o histórico.");
+    const data = snap.data();
+    const entry = data.entries && typeof data.entries === "object" && Object.prototype.hasOwnProperty.call(data.entries, ref.entryId) ? data.entries[ref.entryId] : undefined;
+    const at = entry?.at instanceof Timestamp ? entry.at.toMillis() : Number(entry?.at);
+    if (data.server !== ref.server || !entry || at !== point.at || entry.rate !== point.rate) throw new Error("Registro alterado ou removido; atualize o histórico.");
+    transaction.update(documentRef, new FieldPath("entries", ref.entryId), deleteField());
+    transaction.set(doc(db, "appSettings", "global"), {coinRateHistoryRevision: serverTimestamp()}, {merge:true});
+  });
+  notifyCoinRateHistoryChanged();
+}
+
+/**
+ * Reset sem bloqueio de edições: remove apenas documentos das coleções de
+ * histórico, em lotes. Um erro deixa a operação retomável; só confirma após
+ * consultar o servidor novamente e encontrar todas as coleções vazias.
+ */
+export async function resetCoinRateHistory(): Promise<void> {
+  try {
+    if (isSimulationMode || !db) {
+      saveUIState(SIM_TIMELINE_V2_KEY, {});
+      saveUIState("tibia_sim_server_coin_rate_timeline", []);
+      saveUIState(SIM_HISTORY_KEY, {});
+      if (Object.keys(loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {})).length || loadUIState<unknown[]>("tibia_sim_server_coin_rate_timeline", []).length || Object.keys(loadUIState<Record<string, unknown>>(SIM_HISTORY_KEY, {})).length) throw new Error("Não foi possível limpar o armazenamento local.");
+      writeLocalCoinRateHistory({});
+      if (Object.keys(readLocalCoinRateHistory()).length) throw new Error("Não foi possível limpar o espelho local do histórico.");
+      return;
+    }
+    const collections = [HISTORY_ACTIVE, HISTORY_ARCHIVES, "coinRateChanges"].map(name => collection(db, "appSettings", "global", name));
+    const snapshots = await Promise.all(collections.map(ref => getDocsFromServer(ref)));
+    const documents = snapshots.flatMap(snapshot => snapshot.docs.map(item => ({ref:item.ref, before:JSON.stringify(item.data())})));
+    const globalRef = doc(db, "appSettings", "global");
+    // Transações pequenas evitam apagar uma página que recebeu uma nova
+    // alteração depois da leitura inicial. Páginas concorrentes são deixadas
+    // para uma nova tentativa; os commits anteriores permanecem válidos.
+    for (let offset = 0; offset < documents.length; offset += 20) {
+      const group = documents.slice(offset, offset + 20);
+      await runTransaction(db, async transaction => {
+        const current = await Promise.all(group.map(item => transaction.get(item.ref)));
+        let changed = false;
+        current.forEach((snapshot, index) => {
+          if (snapshot.exists() && JSON.stringify(snapshot.data()) === group[index].before) {
+            transaction.delete(group[index].ref);
+            changed = true;
+          }
+        });
+        if (changed) transaction.set(globalRef, {coinRateHistoryRevision: serverTimestamp()}, {merge:true});
+      });
+    }
+    const remaining = await Promise.all(collections.map(ref => getDocsFromServer(query(ref, limit(1)))));
+    if (remaining.some(snapshot => !snapshot.empty)) throw new Error("Novas alterações foram registradas durante o reset. Execute o Reset novamente.");
+    // Remove apenas o resumo histórico legado, nunca serverCoinRates nem outros campos.
+    await runTransaction(db, async transaction => {
+      const snap = await transaction.get(globalRef);
+      if (snap.exists()) transaction.update(globalRef, {serverCoinRateHistory: deleteField(), coinRateHistoryRevision: serverTimestamp()});
+    });
+    // A verificação final reduz falsas confirmações quando houve nova edição
+    // enquanto o resumo era limpo. Uma gravação posterior ao retorno é nova.
+    const final = await Promise.all(collections.map(ref => getDocsFromServer(query(ref, limit(1)))));
+    if (final.some(snapshot => !snapshot.empty)) throw new Error("Novas alterações foram registradas durante o reset. Execute o Reset novamente.");
+    writeLocalCoinRateHistory({});
+    if (Object.keys(readLocalCoinRateHistory()).length) throw new Error("O histórico remoto foi limpo, mas não foi possível atualizar o espelho local.");
+  } finally {
+    // Também atualiza a interface após uma falha parcial retomável.
+    notifyCoinRateHistoryChanged();
+  }
+}
+
 export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remoteOk: boolean }> {
   const clean = sanitizeCoinRates(rates);
   const before = readLocalCoinRates();
@@ -353,6 +452,7 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
     saveUIState(SIM_HISTORY_KEY, summary);
     writeLocalCoinRateHistory(summary);
     writeLocalCoinRates(clean);
+    notifyCoinRateHistoryChanged();
     return { remoteOk: true };
   }
   try {
@@ -389,13 +489,14 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
         transaction.set(refs[server].active, {server, entries:nextEntries});
       }
       if (pages.length) {
-        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: summary});
-        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: summary});
+        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
+        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
       }
       return {next, summary};
     });
     writeLocalCoinRateHistory(result.summary);
     writeLocalCoinRates(result.next);
+    notifyCoinRateHistoryChanged();
     return { remoteOk: true };
   } catch {
     return { remoteOk: false };
