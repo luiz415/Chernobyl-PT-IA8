@@ -90,10 +90,10 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
 
   // Esc fecha (padrão dos demais modais do app).
   useEffect(() => {
-    function onKey(e: KeyboardEvent) { if (e.key === "Escape") onClose(); }
+    function onKey(e: KeyboardEvent) { if (e.key === "Escape" && !showChart) onClose(); }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, showChart]);
 
   const setDraft = (server: string, value: string) => {
     setTouched(current => ({...current, [server]: true}));
@@ -190,8 +190,8 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
 
         {/* Lista de servidores */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
-          <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">{showChart ? "Fechar gráficos" : "Ver gráficos"}</button>
-          {showChart && <ServerCoinRateChart key={chartVersion} />}
+          <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
+          {showChart && <ServerCoinRateChart key={chartVersion} onClose={() => setShowChart(false)} />}
           {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
             {SERVER_OPTIONS.map(server => {

@@ -27,3 +27,21 @@ export function dailyCoinRates(events: CoinRateChange[]): DailyCoinRate[] {
   }
   return Array.from(daily.values()).sort((a, b) => a.day.localeCompare(b.day) || a.server.localeCompare(b.server));
 }
+
+/** Cada par servidor/alteração é conservado, inclusive valores repetidos. */
+export interface CoinRatePoint {
+  server: string;
+  rate: number;
+  at: number;
+  sequence: number;
+}
+export function continuousCoinRates(events: CoinRateChange[]): CoinRatePoint[] {
+  const points: CoinRatePoint[] = [];
+  events.forEach((event, sequence) => {
+    if (!Number.isFinite(event.at) || event.at <= 0 || !Number.isFinite(new Date(event.at).getTime()) || !event.rates || typeof event.rates !== "object") return;
+    for (const [server, rate] of Object.entries(event.rates)) {
+      if (server && typeof rate === "number" && Number.isFinite(rate) && rate >= 0) points.push({server, rate, at: event.at, sequence});
+    }
+  });
+  return points.sort((a, b) => a.at - b.at || a.sequence - b.sequence || a.server.localeCompare(b.server));
+}
