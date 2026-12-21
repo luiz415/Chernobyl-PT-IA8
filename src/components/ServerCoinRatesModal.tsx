@@ -5,7 +5,8 @@ import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { ServerNameBadge } from "./ServerIdentity";
 import { useAuth } from "../context/AuthContext";
 import ServerCoinRateChart from "./ServerCoinRateChart";
-import ServerCoinArbitrage from "./ServerCoinArbitrage";
+import { analyzeCoinArbitrage } from "../utils/coinRateArbitrage";
+import { readBuyRateHistory, rateHistoryIndicator } from "../utils/coinBuyRateHistory";
 import { RC_TRADING_SETTINGS_EVENT, readTradingSettings } from "../services/coinRateTradingSettings";
 import { continuousCoinRates, type CoinRateChange } from "../utils/coinRateTimeline";
 import {
@@ -43,16 +44,18 @@ import {
 const parseDecimalKk = parseCoinRateInput;
 const rateText = coinRateText;
 
-/** Data/hora da alteração (dd/mm/aaaa hh:mm) — "—" quando não registrada. */
-function historyDateText(ms: number | undefined): string {
-  if (!ms || ms <= 0) return "—";
-  return new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+/** Indicadores sempre representam alterações salvas, não o rascunho. */
+function HistoryIndicator({ at, change }: { at: number | null; change: number | null }) {
+  const date = at ? new Date(at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+  return <div className="mt-1 text-center text-[9px] leading-tight tabular-nums" title="Última alteração salva; variação em relação ao valor anterior">
+    <div className="text-slate-400">{date}</div>
+    <div className={`font-bold ${change === null || change === 0 ? "text-slate-500" : change > 0 ? "text-emerald-400" : "text-rose-400"}`}>{change === null ? "—" : `${change > 0 ? "+" : ""}${change.toLocaleString("pt-BR", {maximumFractionDigits: 2})}%`}</div>
+  </div>;
 }
 
-/** Valor do histórico: "2,5k", "removida" (0 registrado) ou "—" (sem dado). */
-function historyRateText(rate: number | undefined): string {
-  if (rate === undefined) return "—";
-  return rate > 0 ? `${rateText(rate)}k` : "removida";
+function marginText(value: number): string {
+  if (value !== 0 && Math.abs(value) < 0.01) return value > 0 ? "+<0,01%" : "−<0,01%";
+  return `${value > 0 ? "+" : ""}${value.toLocaleString("pt-BR", {maximumFractionDigits: 2})}%`;
 }
 
 interface Props {
@@ -67,10 +70,11 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   // local (ex.: Lista de Itens aberta em paralelo ou outro dispositivo).
   const [savedRates, setSavedRates] = useState<BazaarCoinRates>(() => readLocalCoinRates());
   const [trading, setTrading] = useState(readTradingSettings);
+  const [buyHistory, setBuyHistory] = useState(readBuyRateHistory);
   const [buyDrafts, setBuyDrafts] = useState<Record<string, string>>({});
   const [feeDraft, setFeeDraft] = useState<string | null>(null);
   useEffect(() => {
-    const refresh = () => setTrading(readTradingSettings());
+    const refresh = () => { setTrading(readTradingSettings()); setBuyHistory(readBuyRateHistory()); };
     refresh();
     window.addEventListener(RC_TRADING_SETTINGS_EVENT, refresh);
     return () => window.removeEventListener(RC_TRADING_SETTINGS_EVENT, refresh);
@@ -99,8 +103,9 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
       const latest = items[items.length - 1];
       const current = getServerCoinRate(savedRates, server);
       const latestMatches = latest && latest.rate === current;
-      const previous = latestMatches ? items[items.length - 2] : latest;
-      if (latest) byServer[key] = {rate: current, updatedAt: latestMatches ? latest.at : 0, ...(previous ? {prevRate:previous.rate, prevUpdatedAt:previous.at} : {})};
+      if (!latestMatches) continue;
+      const previous = items[items.length - 2];
+      byServer[key] = {rate: current, updatedAt: latest.at, ...(previous ? {prevRate:previous.rate, prevUpdatedAt:previous.at} : {})};
     }
     return byServer;
   }, [historyEvents, savedRates]);
@@ -157,6 +162,9 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     if (feeDraft !== null) { const text = feeDraft.trim().replace(",", "."); fee = /^\d+(?:\.\d{1,2})?$/.test(text) && Number(text) <= 100 ? Number(text) : null; }
     return {buys, sales, fee};
   }, [trading, savedRates, buyDrafts, touched, drafts, feeDraft]);
+  const ranking = useMemo(() => analyzeCoinArbitrage(SERVER_OPTIONS, preview.buys, preview.sales, preview.fee).ranked, [preview]);
+  const rankedByServer = useMemo(() => new Map(ranking.map((row, index) => [serverKey(row.server), {row, rank: index + 1}])), [ranking]);
+
 
   /** Restaura os rascunhos para os valores salvos (descarta edições). */
   const resetDrafts = () => {
@@ -252,67 +260,31 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
           <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
           {showChart && <ServerCoinRateChart key={`${currentUser?.uid || ""}:${chartVersion}`} events={historyEvents} officialRates={savedRates} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
           {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
-          <label className="mt-3 mb-2 flex items-center gap-2 text-[10px] font-bold text-slate-300">Taxa sobre a venda <input aria-label="Taxa de negociação em porcentagem" value={feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))} onChange={event => {setFeeDraft(event.target.value); setErrors(prev => ({...prev, fee:""}));}} disabled={!isBoss || saving} inputMode="decimal" className="w-16 rounded border border-white/15 bg-black/40 px-2 py-1 text-right text-amber-100" /> %</label>
+          <label className="mt-3 mb-2 flex w-fit items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] font-bold text-amber-200">Taxa Market <input aria-label="Taxa Market em porcentagem" value={feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))} onChange={event => {setFeeDraft(event.target.value); setErrors(prev => ({...prev, fee:""}));}} disabled={!isBoss || saving} inputMode="decimal" className="w-16 rounded border border-white/15 bg-black/40 px-2 py-1 text-right text-amber-100" /> %</label>
           {errors.fee && <p role="alert" className="text-[10px] text-red-400">{errors.fee}</p>}
-          <div className="mt-3 mb-1 flex items-center text-[10px] font-bold uppercase text-slate-400"><span className="flex-1">Servidor</span><span className="w-20 text-center">Compra</span><span className="w-20 text-center">Venda</span></div>
-          <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
+          <div className="mt-3 mb-1 grid grid-cols-[minmax(0,1fr)_64px_76px_76px] gap-1 px-2 text-[9px] font-bold uppercase tracking-wide text-slate-400"><span>Servidor</span><span className="text-center">Margem</span><span className="text-center">Compra</span><span className="text-center">Venda</span></div>
+          <ul className="space-y-1.5">
             {SERVER_OPTIONS.map(server => {
               const saved = getServerCoinRate(savedRates, server);
               const draft = touched[server] ? drafts[server] ?? "" : rateText(saved);
               const error = errors[server];
               const dirty = draft.trim() !== rateText(saved);
-              // Histórico do servidor: entrada ausente = taxa migrada/nunca
-              // configurada — datas e valor anterior exibem "—" (nunca se
-              // inventa data nem valor).
-              const hist = savedHistory[serverKey(server)];
-              const currentDate = hist && hist.rate === saved ? hist.updatedAt : undefined;
-              const prevRate = hist && hist.rate === saved ? hist.prevRate : undefined;
-              const prevDate = hist && hist.rate === saved ? hist.prevUpdatedAt : undefined;
+              const key = serverKey(server);
+              const saleIndicator = rateHistoryIndicator(saved, savedHistory[key]);
+              const buyIndicator = rateHistoryIndicator(getServerCoinRate(trading.buyRates, server), buyHistory[key]);
+              const ranked = rankedByServer.get(key);
+              const top = ranked && ranked.rank <= 5 ? ranked.rank : null;
+              const topStyles = ["", "border-amber-400/50 bg-amber-500/[0.08]", "border-slate-300/40 bg-slate-300/[0.05]", "border-orange-400/40 bg-orange-400/[0.05]", "border-sky-400/30 bg-sky-400/[0.04]", "border-violet-400/30 bg-violet-400/[0.04]"];
               return (
-                <li key={server} className="px-3 py-1.5">
-                  {/* Linha principal: servidor + campo de edição (o valor
-                      atual aparece UMA única vez, no bloco de histórico). */}
-                  <div className="flex items-center gap-2">
-                    <Globe size={11} className="text-sky-400 flex-shrink-0" />
-                    <ServerNameBadge server={server} className="flex-1" nameClassName="text-[11px] font-bold" />
-                    <div className="relative flex-shrink-0">
-                      <input aria-label={`Compra do RC em ${server} (k por 1000 RC)`} value={buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server))} onChange={event => {setBuyDrafts(prev => ({...prev, [server]:event.target.value})); setErrors(prev => ({...prev, [`buy:${server}`]:""}));}} disabled={!isBoss || saving} inputMode="decimal" placeholder="—" className="w-20 rounded-lg border border-white/10 bg-black/40 px-2 py-1 text-right text-[11px] text-sky-200 disabled:opacity-50" />
+                <li key={server} className={`rounded-xl border px-2 py-2 ${top ? topStyles[top] : "border-white/10 bg-white/[0.025]"}`}>
+                  <div className="grid grid-cols-[minmax(0,1fr)_64px_76px_76px] items-start gap-1">
+                    <div className="flex min-w-0 items-center gap-1 pt-1.5"><Globe size={11} className="text-sky-400 flex-shrink-0" /><ServerNameBadge server={server} className="min-w-0" nameClassName="text-[11px] font-bold" /></div>
+                    <div className="pt-1 text-center tabular-nums" title="Margem líquida considerando a taxa Market; prévia acompanha os campos">
+                      {top && <span className="block text-[9px] font-black text-amber-300">TOP {top}</span>}
+                      <span className={`text-[11px] font-black ${!ranked ? "text-slate-500" : ranked.row.net > 0 ? "text-emerald-300" : ranked.row.net < 0 ? "text-rose-300" : "text-slate-400"}`}>{ranked ? marginText(ranked.row.returnPercent) : "—"}</span>
                     </div>
-                    <div className="relative flex-shrink-0">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        disabled={!isBoss || saving}
-                        value={draft}
-                        onChange={e => setDraft(server, e.target.value.replace(/[^\d.,]/g, ""))}
-                        placeholder="—"
-                        aria-label={`Cotação do RC em ${server} (k por 1000 RC)`}
-                        className={`w-20 bg-black/40 border rounded-lg pl-2 pr-6 py-1 text-right text-[11px] font-mono tabular-nums outline-none transition-colors placeholder-slate-600 ${
-                          error
-                            ? "border-red-500/60 text-red-300 focus:border-red-400"
-                            : dirty
-                              ? "border-amber-500/60 text-amber-200 focus:border-amber-400"
-                              : "border-white/10 text-slate-200 focus:border-amber-500/50"
-                        }`}
-                      />
-                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-500 select-none pointer-events-none">k</span>
-                    </div>
-                  </div>
-                  {/* Histórico — ÚNICO lugar que exibe o valor atual e o
-                      anterior, cada um com a data da sua definição ("—"
-                      quando não registrado; nada é inventado). Duas colunas
-                      alinhadas para leitura rápida. */}
-                  <div className="mt-1 pl-[19px] grid grid-cols-2 gap-x-3 text-[8px] leading-snug tabular-nums">
-                    <span className="flex items-baseline gap-1 min-w-0">
-                      <span className="uppercase tracking-wider font-bold text-slate-500/80 flex-shrink-0">Atual</span>
-                      <span className={`font-bold ${saved > 0 ? "text-amber-300/90" : "text-slate-600"}`}>{saved > 0 ? `${rateText(saved)}k` : "—"}</span>
-                      <span className="text-slate-600 truncate">{currentDate ? `· ${historyDateText(currentDate)}` : "· —"}</span>
-                    </span>
-                    <span className="flex items-baseline gap-1 min-w-0">
-                      <span className="uppercase tracking-wider font-bold text-slate-500/80 flex-shrink-0">Anterior</span>
-                      <span className={`font-bold ${prevRate !== undefined && prevRate > 0 ? "text-slate-300" : "text-slate-600"}`}>{historyRateText(prevRate)}</span>
-                      <span className="text-slate-600 truncate">{prevDate ? `· ${historyDateText(prevDate)}` : "· —"}</span>
-                    </span>
+                    <div className="min-w-0"><input aria-label={`Compra do RC em ${server} (k por 1000 RC)`} value={buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server))} onChange={event => {setBuyDrafts(prev => ({...prev, [server]:event.target.value})); setErrors(prev => ({...prev, [`buy:${server}`]:""}));}} disabled={!isBoss || saving} inputMode="decimal" placeholder="—" className="w-full rounded-lg border border-sky-500/25 bg-black/40 px-2 py-1 text-right text-[11px] font-mono text-sky-200 disabled:opacity-50" /><HistoryIndicator {...buyIndicator} /></div>
+                    <div className="min-w-0"><div className="relative"><input type="text" inputMode="decimal" disabled={!isBoss || saving} value={draft} onChange={e => setDraft(server, e.target.value.replace(/[^\d.,]/g, ""))} placeholder="—" aria-label={`Venda do RC em ${server} (k por 1000 RC)`} className={`w-full rounded-lg border bg-black/40 pl-2 pr-5 py-1 text-right text-[11px] font-mono tabular-nums outline-none ${error ? "border-red-500/60 text-red-300" : dirty ? "border-amber-300 text-amber-100" : "border-amber-500/50 text-amber-100 focus:border-amber-300"}`} /><span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-amber-500/70 pointer-events-none">k</span></div><HistoryIndicator {...saleIndicator} /></div>
                   </div>
                   {error && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400 leading-snug">Venda: {error}</p>}
                   {errors[`buy:${server}`] && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400">Compra: {errors[`buy:${server}`]}</p>}
@@ -320,7 +292,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
               );
             })}
           </ul>
-          <ServerCoinArbitrage buyRates={preview.buys} sellRates={preview.sales} feePercent={preview.fee} preview={isDirty} />
+          <p className="mt-2 text-[9px] text-slate-500">Margem líquida por servidor · valores em k por 1.000 RC{isDirty ? " · prévia não salva" : ""}. Datas e variações referem-se às alterações salvas.</p>
         </div>
 
         {/* Rodapé — ações */}

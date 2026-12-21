@@ -36,6 +36,7 @@ import { appendQuestStatusHistory } from "./utils/questStatusHistory";
 // kk ⇄ RC. Substitui a antiga taxa fixa única e as taxas por usuário.
 import { SERVER_COIN_RATE_HISTORY_EVENT, getServerCoinRate, readLocalCoinRates, sanitizeCoinRateHistory, sanitizeCoinRates, writeLocalCoinRateHistory, writeLocalCoinRates } from "./utils/bazaarCoinRates";
 import { sanitizeTradingSettings, writeTradingSettings } from "./services/coinRateTradingSettings";
+import { writeBuyRateHistory } from "./utils/coinBuyRateHistory";
 import { sanitizeExpectedProfitValues, writeLocalExpectedProfitValues } from "./utils/expectedProfit";
 import { reconcileExpectedProfitIntoWatchedLists } from "./utils/bazaarWatchedItems";
 import { applySanguineOutcomeToOwnServices, fetchAllSharedServicesAsWaiting, isServiceProbablyDone, readAllSharedServicesCache, readServiceRequestsCache, readSharedServicesCache, replaceOwnerSharedServicesInWaitingCache } from "./services/sharedServicesService";
@@ -681,6 +682,7 @@ export default function App() {
       // o evento interno sincroniza modais abertos em tempo real. O
       // HISTÓRICO de alterações (54ª) viaja no mesmo doc e é espelhado
       // ANTES das taxas, para o evento já encontrar os dois atualizados.
+      writeBuyRateHistory(data.serverCoinBuyRateHistory);
       writeTradingSettings(sanitizeTradingSettings(data.serverCoinBuyRates, data.coinMarketFeePercent));
       writeLocalCoinRateHistory(sanitizeCoinRateHistory(data.serverCoinRateHistory));
       writeLocalCoinRates(sanitizeCoinRates(data.serverCoinRates));

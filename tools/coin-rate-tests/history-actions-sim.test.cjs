@@ -3,7 +3,8 @@ function load(file,mocks={}) {const f=path.resolve(file),m=new Module(f,module),
 const data=new Map(); let failWrites=false;
 const storage={loadUIState:(k,d)=>data.has(k)?structuredClone(data.get(k)):d,saveUIState:(k,v)=>{if(!failWrites)data.set(k,structuredClone(v));}};
 const records=load('src/utils/coinRateHistoryRecords.ts'), timeline=load('src/utils/coinRateTimeline.ts');
-const r=load('src/utils/bazaarCoinRates.ts',{ '../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'firebase/firestore':{},'../firebase/config':{db:null,isSimulationMode:true},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:null,isSimulationMode:true},'firebase/firestore':{},'./coinRateHistoryRecords':records});
+const buyHistory=load('src/utils/coinBuyRateHistory.ts',{'../storage':storage});
+const r=load('src/utils/bazaarCoinRates.ts',{ './coinBuyRateHistory':buyHistory,'../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'../utils/coinBuyRateHistory':buyHistory,'firebase/firestore':{},'../firebase/config':{db:null,isSimulationMode:true},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:null,isSimulationMode:true},'firebase/firestore':{},'./coinRateHistoryRecords':records});
 (async()=>{
  await r.persistCoinRates({a:1,b:2});
  await r.persistCoinRates({a:3,b:2});

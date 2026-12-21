@@ -1,8 +1,9 @@
-import { doc, runTransaction } from "firebase/firestore";
+import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db, isSimulationMode } from "../firebase/config";
 import { loadUIState, saveUIState } from "../storage";
 import { serverKey } from "../constants/servers";
 import { DEFAULT_MARKET_FEE_PERCENT, type CoinPrices } from "../utils/coinRateArbitrage";
+import { readBuyRateHistory, updateBuyRateHistory, writeBuyRateHistory } from "../utils/coinBuyRateHistory";
 
 const CACHE_KEY = "rubinot_rc_trading_settings";
 export const RC_TRADING_SETTINGS_EVENT = "rubinot:rc-trading-settings";
@@ -47,7 +48,10 @@ export async function persistTradingSettings(buyEdits: Record<string, number | n
   };
   if (!Object.keys(edits).length && feeEdit === null) return readTradingSettings();
   if (isSimulationMode || !db) {
-    const next = apply(readTradingSettings());
+    const current = readTradingSettings();
+    const next = apply(current);
+    const history = updateBuyRateHistory(readBuyRateHistory(), current.buyRates, edits, () => Date.now());
+    if (history.changed) writeBuyRateHistory(history.history);
     writeTradingSettings(next);
     return next;
   }
@@ -61,7 +65,10 @@ export async function persistTradingSettings(buyEdits: Record<string, number | n
     const changedFee = current.feePercent !== result.feePercent;
     if (changedRates || changedFee) {
       const update: Record<string, unknown> = {};
-      if (changedRates) update.serverCoinBuyRates = result.buyRates;
+      if (changedRates) {
+        update.serverCoinBuyRates = result.buyRates;
+        update.serverCoinBuyRateHistory = updateBuyRateHistory(data.serverCoinBuyRateHistory, current.buyRates, edits, serverTimestamp).history;
+      }
       if (changedFee) update.coinMarketFeePercent = result.feePercent;
       if (snap.exists()) tx.update(ref, update); else tx.set(ref, update);
     }

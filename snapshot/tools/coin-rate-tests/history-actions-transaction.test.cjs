@@ -34,7 +34,8 @@ const firestore={Timestamp,FieldPath,query:x=>x,limit:()=>({}),deleteField:()=>d
 };
 const mem=new Map(),storage={loadUIState:(k,d)=>mem.has(k)?mem.get(k):d,saveUIState:(k,v)=>mem.set(k,v)};
 const records=load('src/utils/coinRateHistoryRecords.ts'),timeline=load('src/utils/coinRateTimeline.ts');
-const r=load('src/utils/bazaarCoinRates.ts',{ '../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':records});
+const buyHistory=load('src/utils/coinBuyRateHistory.ts',{'../storage':storage});
+const r=load('src/utils/bazaarCoinRates.ts',{ './coinBuyRateHistory':buyHistory,'../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'../utils/coinBuyRateHistory':buyHistory,'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':records});
 (async()=>{
  const points=timeline.continuousCoinRates(await r.fetchCoinRateTimeline());
  const first=points.find(p=>p.server==='a'&&p.rate===1);

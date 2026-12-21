@@ -16,7 +16,8 @@ const firestore={
     return result;
   },
 };
-const r=load('src/utils/bazaarCoinRates.ts',{ '../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':load('src/utils/coinRateHistoryRecords.ts')});
+const buyHistory=load('src/utils/coinBuyRateHistory.ts',{'../storage':storage});
+const r=load('src/utils/bazaarCoinRates.ts',{ './coinBuyRateHistory':buyHistory,'../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'../utils/coinBuyRateHistory':buyHistory,'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':load('src/utils/coinRateHistoryRecords.ts')});
 (async()=>{
  r.writeLocalCoinRates({a:1,b:2});
  remote.get('appSettings/global').serverCoinRates.b=9;
@@ -37,11 +38,15 @@ const r=load('src/utils/bazaarCoinRates.ts',{ '../services/coinRateTradingSettin
  assert.deepEqual(Object.values(newPage.entries),[{at:'SERVER_TIME',rate:4}]);
  // Uma transação grava venda, histórico, compra e taxa; preserva mudanças remotas não tocadas.
  remote.get('appSettings/global').serverCoinBuyRates={a:10,b:20};
+ remote.get('appSettings/global').serverCoinBuyRateHistory={b:{rate:20,updatedAt:'older'}};
  remote.get('appSettings/global').coinMarketFeePercent=5;
  assert.equal((await r.persistCoinRates({a:5,b:9},{buyEdits:{a:11},feeEdit:7})).remoteOk,true);
  const globalAfter = remote.get('appSettings/global');
  assert.deepEqual(globalAfter.serverCoinRates,{a:5,b:9});
  assert.deepEqual(globalAfter.serverCoinBuyRates,{a:11,b:20});
+ assert.deepEqual(globalAfter.serverCoinBuyRateHistory,{a:{rate:11,prevRate:10,updatedAt:'SERVER_TIME'},b:{rate:20,updatedAt:'older'}});
+ assert.equal((await r.persistCoinRates({a:5,b:9},{buyEdits:{a:11},feeEdit:7})).remoteOk,true);
+ assert.deepEqual(remote.get('appSettings/global').serverCoinBuyRateHistory,globalAfter.serverCoinBuyRateHistory);
  assert.equal(globalAfter.coinMarketFeePercent,7);
  assert.equal(Object.values(remote.get('appSettings/global/coinRateHistoryByServer/a').entries).at(-1).rate,5);
  const beforeFailure=structuredClone(globalAfter);

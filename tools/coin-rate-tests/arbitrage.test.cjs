@@ -23,14 +23,15 @@ assert.equal(analyze(['A'],{a:100},{a:120},null).ranked.length,0);
 assert.equal(analyze(['A'],{a:100},{a:120},101).ranked.length,0);
 const memory = new Map(), storage = { loadUIState:(key, d) => memory.has(key) ? memory.get(key) : d, saveUIState:(key,v)=>memory.set(key,v) };
 let document = {serverCoinBuyRates:{a:1,b:2},coinMarketFeePercent:5,unrelated:'preserve'}, writes=0;
-const firestore = {doc:()=>({}),runTransaction:async (_db,fn)=>fn({get:async()=>({exists:()=>true,data:()=>document}),update:(_ref,patch)=>{writes++;document={...document,...patch}},set:()=>{throw Error('unexpected create')}})};
-const svc=load('src/services/coinRateTradingSettings.ts', {'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':servers,'../utils/coinRateArbitrage':core});
+const firestore = {serverTimestamp:()=>1000,doc:()=>({}),runTransaction:async (_db,fn)=>fn({get:async()=>({exists:()=>true,data:()=>document}),update:(_ref,patch)=>{writes++;document={...document,...patch}},set:()=>{throw Error('unexpected create')}})};
+const buyHistory=load('src/utils/coinBuyRateHistory.ts',{'../storage':storage});
+const svc=load('src/services/coinRateTradingSettings.ts', {'../utils/coinBuyRateHistory':buyHistory,'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':servers,'../utils/coinRateArbitrage':core});
 (async()=>{
   assert.equal(svc.sanitizeTradingSettings({},undefined).feePercent,5);
   assert.equal(svc.sanitizeTradingSettings({},0).feePercent,0);
   assert.equal(svc.sanitizeTradingSettings({},'invalid').feePercent,null);
   await svc.persistTradingSettings({A:null,C:3},7.5);
-  assert.deepEqual(document,{serverCoinBuyRates:{b:2,c:3},coinMarketFeePercent:7.5,unrelated:'preserve'});
+  assert.deepEqual(document,{serverCoinBuyRates:{b:2,c:3},serverCoinBuyRateHistory:{a:{rate:0,updatedAt:1000,prevRate:1},c:{rate:3,updatedAt:1000}},coinMarketFeePercent:7.5,unrelated:'preserve'});
   await svc.persistTradingSettings({C:3},7.5);assert.equal(writes,1);
   document.serverCoinBuyRates.d=4; // alteração de outro dispositivo antes da transação
   await svc.persistTradingSettings({B:8},null);

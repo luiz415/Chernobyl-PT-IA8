@@ -36,6 +36,7 @@
 import { loadUIState, saveUIState } from "../storage";
 import { serverKey } from "../constants/servers";
 import { readTradingSettings, sanitizeTradingSettings, writeTradingSettings } from "../services/coinRateTradingSettings";
+import { readBuyRateHistory, updateBuyRateHistory, writeBuyRateHistory } from "./coinBuyRateHistory";
 import { db, isSimulationMode, getDoc, updateDoc } from "../firebase/config";
 import { collection, doc, getDocs, getDocsFromServer, query, limit, runTransaction, serverTimestamp, Timestamp, deleteField, FieldPath } from "firebase/firestore";
 import type { CoinRateChange } from "./coinRateTimeline";
@@ -467,6 +468,8 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
       const current = readTradingSettings();
       const buyRates = {...current.buyRates};
       for (const [key, value] of Object.entries(buyEdits)) { if (value === null) delete buyRates[key]; else buyRates[key] = value; }
+      const history = updateBuyRateHistory(readBuyRateHistory(), current.buyRates, buyEdits, () => at);
+      if (history.changed) writeBuyRateHistory(history.history);
       writeTradingSettings({buyRates, feePercent: feeEdit ?? current.feePercent});
     }
     if (Object.keys(edits).length) notifyCoinRateHistoryChanged();
@@ -510,7 +513,11 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
       for (const [key, value] of Object.entries(buyEdits)) { if (value === null) delete buyRates[key]; else buyRates[key] = value; }
       const patch: Record<string, unknown> = {};
       if (pages.length) Object.assign(patch, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
-      if (JSON.stringify(currentTrading.buyRates) !== JSON.stringify(buyRates)) patch.serverCoinBuyRates = buyRates;
+      const buyHistory = updateBuyRateHistory(data.serverCoinBuyRateHistory, currentTrading.buyRates, buyEdits, serverTimestamp);
+      if (buyHistory.changed) {
+        patch.serverCoinBuyRates = buyRates;
+        patch.serverCoinBuyRateHistory = buyHistory.history;
+      }
       if (feeEdit !== null && currentTrading.feePercent !== feeEdit) patch.coinMarketFeePercent = feeEdit;
       if (Object.keys(patch).length) {
         if (snap.exists()) transaction.update(ref, patch); else transaction.set(ref, patch);
