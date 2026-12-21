@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from "react";
 import { markSessionStart } from "../utils/desktopNotify";
+import { permitsConcurrentSessions, decideSessionClaim, hasExclusiveSessionConflict, mayReleaseExclusiveSession, shouldIgnoreCachedSessionProfile } from "../utils/sessionPolicy";
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
@@ -835,14 +836,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    *     credenciais salvas — queda de rede nunca vira tela de login parada.
    */
   async function signOut(options?: { allowAutoRelogin?: boolean }) {
-    // Limpar activeSessionId do Firestore (sessão única)
+    // Só libera a própria sessão exclusiva; Boss não reivindica nem apaga a de outros.
     const uid = currentUser?.uid || currentUserRef.current?.uid;
-    if (!isSimulationMode && db && uid && activeSessionIdRef.current) {
+    const activeId = activeSessionIdRef.current;
+    if (!isSimulationMode && db && uid && activeId) {
       try {
-        await updateDoc(doc(db, "users", uid), { activeSessionId: "" });
+        const ref = doc(db, "users", uid);
+        await runTransaction(db, async tx => {
+          const snap = await tx.get(ref);
+          if (snap.exists() && mayReleaseExclusiveSession(snap.data().role, snap.data().activeSessionId, activeId)) tx.update(ref, { activeSessionId: "" });
+        });
       } catch (_) {}
     }
     activeSessionIdRef.current = "";
+    bossConcurrentSessionRef.current = false;
 
     if (!isSimulationMode && auth) {
       try {
@@ -918,9 +925,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // `activeSessionId` gravado em users/{uid} é exatamente esse deviceId.
   // Assim, reiniciar o app, atualizar a página ou fazer login/auto-login
   // no MESMO computador não acusa conflito de sessão nem expulsa o usuário.
-  // Apenas outro computador/navegador (com deviceId diferente) acusa conflito.
+  // Apenas contas não-Boss aplicam conflito entre dispositivos diferentes.
   // ============================================================================
   const activeSessionIdRef = useRef<string>("");
+  const bossConcurrentSessionRef = useRef(false);
 
   function getOrCreateDeviceId(): string {
     try {
@@ -960,11 +968,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           throw new Error("Perfil de usuário não encontrado.");
         }
         const data = snap.data() as any;
-        const remoteSessionId = data.activeSessionId || "";
-        // Se existe sessão remota registrada E ela pertence a um dispositivo diferente
-        if (remoteSessionId && remoteSessionId !== localDeviceId) {
-          return { occupied: true, profile: data };
-        }
+        // Apenas o cargo lido do Firestore autoriza múltiplas sessões.
+        const decision = decideSessionClaim(data.role, data.activeSessionId, localDeviceId);
+        if (decision === "concurrent") return { occupied: false, profile: data, concurrent: true };
+        if (decision === "occupied") return { occupied: true, profile: data };
         // Sessão livre OU já pertence a este mesmo dispositivo (reload/restart)
         tx.update(userRef, {
           activeSessionId: localDeviceId,
@@ -981,7 +988,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return "occupied";
       }
 
-      activeSessionIdRef.current = localDeviceId;
+      activeSessionIdRef.current = txResult.concurrent ? "" : localDeviceId;
+      bossConcurrentSessionRef.current = txResult.concurrent === true;
       markSessionStart();
       const profile = txResult.profile as UserProfile;
       if (profile) {
@@ -1031,7 +1039,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!snap.exists()) {
           throw new Error("Perfil de usuário não encontrado.");
         }
-        tx.update(userRef, {
+        // O perfil pode ter sido promovido enquanto a confirmação estava aberta.
+        if (!permitsConcurrentSessions(snap.data().role)) tx.update(userRef, {
           activeSessionId: "",
           sessionUpdatedAt: Date.now()
         });
@@ -1119,8 +1128,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Regras:
   //   1. Se o documento for excluído → logout local imediato.
   //   2. Se status === "recusado" → logout local imediato.
-  //   3. Se activeSessionId remoto for diferente do local → esta sessão foi
-  //      invalidada por outro dispositivo → logout local imediato.
+  //   3. Não-Boss: uma sessão exclusiva substituída é desconectada.
+  //   Boss: sessões simultâneas são permitidas; ao perder o cargo, refaz o login.
   useEffect(() => {
     if (!currentUser?.uid) return;
     let isInitialSnapshot = true;
@@ -1128,8 +1137,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!isSimulationMode && db) {
       try {
         const userRef = doc(db, "users", currentUser.uid);
-        const unsubscribe = onSnapshot(userRef, (snap) => {
+        const unsubscribe = onSnapshot(userRef, { includeMetadataChanges: true }, (snap) => {
           try {
+            // Papel em cache pode ser anterior ao login ou à promoção/revogação.
+            // Aguarda confirmação do servidor antes de aplicar a exceção Boss.
+            if (shouldIgnoreCachedSessionProfile(snap.metadata.fromCache, bossConcurrentSessionRef.current, snap.exists() ? snap.data().role : null)) return;
             if (!snap.exists()) {
               activeSessionIdRef.current = "";
               signOut().catch(() => {});
@@ -1140,6 +1152,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (data.status === "recusado") {
               activeSessionIdRef.current = "";
               signOut().catch(() => {});
+              return;
+            }
+
+            if (permitsConcurrentSessions(data.role)) {
+              bossConcurrentSessionRef.current = true;
+              activeSessionIdRef.current = "";
+              isInitialSnapshot = false;
+              return;
+            }
+            // Ao perder o cargo, exija novo login para voltar à política exclusiva.
+            if (bossConcurrentSessionRef.current) {
+              bossConcurrentSessionRef.current = false;
+              activeSessionIdRef.current = "";
+              setCurrentUser(null); setUserProfile(null); setRequestPendingLocally(false);
+              try { fbSignOut(auth!).catch(() => {}); } catch {}
               return;
             }
 
@@ -1154,12 +1181,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             const remoteSessionId = data.activeSessionId || "";
             const localDeviceId = getOrCreateDeviceId();
-            if (
-              activeSessionIdRef.current &&
-              remoteSessionId &&
-              remoteSessionId !== activeSessionIdRef.current &&
-              remoteSessionId !== localDeviceId
-            ) {
+            if (hasExclusiveSessionConflict(remoteSessionId, activeSessionIdRef.current, localDeviceId)) {
               // NÃO limpar o activeSessionId remoto — a nova sessão é a dona válida.
               activeSessionIdRef.current = "";
               // Logout local imediato: mesmo se o fbSignOut falhar, o app perde acesso.

@@ -1,0 +1,24 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), ts = require('typescript'), Module = require('node:module'), path = require('node:path');
+const filename=path.resolve('src/utils/sessionPolicy.ts'), mod=new Module(filename,module);
+mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,filename);
+const p=mod.exports;
+assert.equal(p.permitsConcurrentSessions('Boss'),true);
+assert.equal(p.shouldIgnoreCachedSessionProfile(true,true,'Normal'),true);
+assert.equal(p.shouldIgnoreCachedSessionProfile(true,false,'Boss'),true);
+assert.equal(p.shouldIgnoreCachedSessionProfile(false,true,'Normal'),false);
+assert.equal(p.shouldIgnoreCachedSessionProfile(true,false,'Normal'),false);
+assert.equal(p.decideSessionClaim('Boss','device-a','device-b'),'concurrent');
+assert.equal(p.decideSessionClaim('Boss','','device-a'),'concurrent');
+assert.equal(p.decideSessionClaim('Normal','device-a','device-b'),'occupied');
+assert.equal(p.decideSessionClaim('VIP','device-a','device-a'),'claim');
+assert.equal(p.decideSessionClaim('Normal','','device-a'),'claim');
+for (const role of ['VIP','Normal','boss',null,undefined]) assert.equal(p.permitsConcurrentSessions(role),false);
+assert.equal(p.hasExclusiveSessionConflict('device-b','device-a','device-a'),true);
+assert.equal(p.hasExclusiveSessionConflict('device-a','device-a','device-a'),false);
+assert.equal(p.hasExclusiveSessionConflict('', 'device-a','device-a'),false);
+assert.equal(p.hasExclusiveSessionConflict('device-b','','device-a'),false); // Boss não reivindica sessão exclusiva
+assert.equal(p.mayReleaseExclusiveSession('Normal','device-a','device-a'),true);
+assert.equal(p.mayReleaseExclusiveSession('Normal','device-b','device-a'),false);
+assert.equal(p.mayReleaseExclusiveSession('Boss','device-a','device-a'),false);
+assert.equal(p.mayReleaseExclusiveSession('Normal','device-a',''),false);
+console.log('Sessões: exceção exclusiva Boss, conflito e liberação segura OK');
