@@ -16,7 +16,7 @@ const firestore={
     return result;
   },
 };
-const r=load('src/utils/bazaarCoinRates.ts',{'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':load('src/utils/coinRateHistoryRecords.ts')});
+const r=load('src/utils/bazaarCoinRates.ts',{ '../services/coinRateTradingSettings':load('src/services/coinRateTradingSettings.ts',{'firebase/firestore':firestore,'../firebase/config':{db:{},isSimulationMode:false},'../storage':storage,'../constants/servers':{serverKey:x=>x},'../utils/coinRateArbitrage':{DEFAULT_MARKET_FEE_PERCENT:5}}),'../storage':storage,'../constants/servers':{serverKey:x=>x},'../firebase/config':{db:{},isSimulationMode:false},'firebase/firestore':firestore,'./coinRateHistoryRecords':load('src/utils/coinRateHistoryRecords.ts')});
 (async()=>{
  r.writeLocalCoinRates({a:1,b:2});
  remote.get('appSettings/global').serverCoinRates.b=9;
@@ -35,9 +35,20 @@ const r=load('src/utils/bazaarCoinRates.ts',{'../storage':storage,'../constants/
  assert.ok(archive);
  assert.deepEqual(archive[1],{server:'a',entries:full});
  assert.deepEqual(Object.values(newPage.entries),[{at:'SERVER_TIME',rate:4}]);
+ // Uma transação grava venda, histórico, compra e taxa; preserva mudanças remotas não tocadas.
+ remote.get('appSettings/global').serverCoinBuyRates={a:10,b:20};
+ remote.get('appSettings/global').coinMarketFeePercent=5;
+ assert.equal((await r.persistCoinRates({a:5,b:9},{buyEdits:{a:11},feeEdit:7})).remoteOk,true);
+ const globalAfter = remote.get('appSettings/global');
+ assert.deepEqual(globalAfter.serverCoinRates,{a:5,b:9});
+ assert.deepEqual(globalAfter.serverCoinBuyRates,{a:11,b:20});
+ assert.equal(globalAfter.coinMarketFeePercent,7);
+ assert.equal(Object.values(remote.get('appSettings/global/coinRateHistoryByServer/a').entries).at(-1).rate,5);
+ const beforeFailure=structuredClone(globalAfter);
  fail=true;
- assert.equal((await r.persistCoinRates({a:5,b:9})).remoteOk,false);
- assert.deepEqual(r.readLocalCoinRates(),{a:4,b:9});
+ assert.equal((await r.persistCoinRates({a:6,b:9},{buyEdits:{a:12},feeEdit:8})).remoteOk,false);
+ assert.deepEqual(remote.get('appSettings/global'),beforeFailure);
+ assert.deepEqual(r.readLocalCoinRates(),{a:5,b:9});
  assert.equal(Object.keys(page.entries).length,1);
  console.log('Transação simulada: servidor independente, horário do servidor e falha OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -35,6 +35,7 @@
 
 import { loadUIState, saveUIState } from "../storage";
 import { serverKey } from "../constants/servers";
+import { readTradingSettings, sanitizeTradingSettings, writeTradingSettings } from "../services/coinRateTradingSettings";
 import { db, isSimulationMode, getDoc, updateDoc } from "../firebase/config";
 import { collection, doc, getDocs, getDocsFromServer, query, limit, runTransaction, serverTimestamp, Timestamp, deleteField, FieldPath } from "firebase/firestore";
 import type { CoinRateChange } from "./coinRateTimeline";
@@ -428,14 +429,22 @@ export async function resetCoinRateHistory(): Promise<void> {
   }
 }
 
-export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remoteOk: boolean }> {
+export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEdits: Record<string, number | null>; feeEdit: number | null }): Promise<{ remoteOk: boolean }> {
   const clean = sanitizeCoinRates(rates);
   const before = readLocalCoinRates();
   const edits: BazaarCoinRates = {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(clean)])) {
     if ((before[key] || 0) !== (clean[key] || 0)) edits[key] = clean[key] || 0;
   }
-  if (!Object.keys(edits).length) return { remoteOk: true };
+  const buyEdits: Record<string, number | null> = {};
+  for (const [server, value] of Object.entries(trading?.buyEdits || {})) {
+    const key = serverKey(server);
+    if (!key || (value !== null && (!Number.isFinite(value) || value <= 0))) return { remoteOk: false };
+    buyEdits[key] = value;
+  }
+  const feeEdit = trading?.feeEdit ?? null;
+  if (feeEdit !== null && (!Number.isFinite(feeEdit) || feeEdit < 0 || feeEdit > 100)) return { remoteOk: false };
+  if (!Object.keys(edits).length && !Object.keys(buyEdits).length && feeEdit === null) return { remoteOk: true };
   const at = Date.now();
   if (isSimulationMode || !db) {
     const history = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
@@ -446,13 +455,21 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
       const append = appendCoinRateChange(pages.active, {id, at, rate});
       updated[server] = {active:append.active, archives:append.archive ? [...pages.archives, append.archive] : pages.archives};
     }
-    const summary = buildNextCoinRateHistory(readLocalCoinRateHistory(), before, clean, at);
-    saveUIState(SIM_TIMELINE_V2_KEY, updated);
-    saveUIState(SIM_STORE_KEY, clean);
-    saveUIState(SIM_HISTORY_KEY, summary);
-    writeLocalCoinRateHistory(summary);
-    writeLocalCoinRates(clean);
-    notifyCoinRateHistoryChanged();
+    if (Object.keys(edits).length) {
+      const summary = buildNextCoinRateHistory(readLocalCoinRateHistory(), before, clean, at);
+      saveUIState(SIM_TIMELINE_V2_KEY, updated);
+      saveUIState(SIM_STORE_KEY, clean);
+      saveUIState(SIM_HISTORY_KEY, summary);
+      writeLocalCoinRateHistory(summary);
+      writeLocalCoinRates(clean);
+    }
+    if (Object.keys(buyEdits).length || feeEdit !== null) {
+      const current = readTradingSettings();
+      const buyRates = {...current.buyRates};
+      for (const [key, value] of Object.entries(buyEdits)) { if (value === null) delete buyRates[key]; else buyRates[key] = value; }
+      writeTradingSettings({buyRates, feePercent: feeEdit ?? current.feePercent});
+    }
+    if (Object.keys(edits).length) notifyCoinRateHistoryChanged();
     return { remoteOk: true };
   }
   try {
@@ -488,15 +505,23 @@ export async function persistCoinRates(rates: BazaarCoinRates): Promise<{ remote
         nextEntries[refs[server].eventId] = {at: serverTimestamp(), rate: actual[server]};
         transaction.set(refs[server].active, {server, entries:nextEntries});
       }
-      if (pages.length) {
-        if (snap.exists()) transaction.update(ref, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
-        else transaction.set(ref, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
+      const currentTrading = sanitizeTradingSettings(data.serverCoinBuyRates, data.coinMarketFeePercent);
+      const buyRates = {...currentTrading.buyRates};
+      for (const [key, value] of Object.entries(buyEdits)) { if (value === null) delete buyRates[key]; else buyRates[key] = value; }
+      const patch: Record<string, unknown> = {};
+      if (pages.length) Object.assign(patch, {serverCoinRates: next, serverCoinRateHistory: summary, coinRateHistoryRevision: serverTimestamp()});
+      if (JSON.stringify(currentTrading.buyRates) !== JSON.stringify(buyRates)) patch.serverCoinBuyRates = buyRates;
+      if (feeEdit !== null && currentTrading.feePercent !== feeEdit) patch.coinMarketFeePercent = feeEdit;
+      if (Object.keys(patch).length) {
+        if (snap.exists()) transaction.update(ref, patch); else transaction.set(ref, patch);
       }
-      return {next, summary};
+      return {next, summary, salesChanged: pages.length > 0};
     });
-    writeLocalCoinRateHistory(result.summary);
-    writeLocalCoinRates(result.next);
-    notifyCoinRateHistoryChanged();
+    if (result.salesChanged) {
+      writeLocalCoinRateHistory(result.summary);
+      writeLocalCoinRates(result.next);
+      notifyCoinRateHistoryChanged();
+    }
     return { remoteOk: true };
   } catch {
     return { remoteOk: false };

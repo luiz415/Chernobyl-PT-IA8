@@ -6,6 +6,7 @@ import { ServerNameBadge } from "./ServerIdentity";
 import { useAuth } from "../context/AuthContext";
 import ServerCoinRateChart from "./ServerCoinRateChart";
 import ServerCoinArbitrage from "./ServerCoinArbitrage";
+import { RC_TRADING_SETTINGS_EVENT, readTradingSettings } from "../services/coinRateTradingSettings";
 import { continuousCoinRates, type CoinRateChange } from "../utils/coinRateTimeline";
 import {
   SERVER_COIN_RATES_EVENT,
@@ -65,6 +66,15 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   // appSettings/global do App). O evento cobre alterações feitas em OUTRO
   // local (ex.: Lista de Itens aberta em paralelo ou outro dispositivo).
   const [savedRates, setSavedRates] = useState<BazaarCoinRates>(() => readLocalCoinRates());
+  const [trading, setTrading] = useState(readTradingSettings);
+  const [buyDrafts, setBuyDrafts] = useState<Record<string, string>>({});
+  const [feeDraft, setFeeDraft] = useState<string | null>(null);
+  useEffect(() => {
+    const refresh = () => setTrading(readTradingSettings());
+    refresh();
+    window.addEventListener(RC_TRADING_SETTINGS_EVENT, refresh);
+    return () => window.removeEventListener(RC_TRADING_SETTINGS_EVENT, refresh);
+  }, []);
   // O resumo é derivado do histórico novo: uma exclusão nunca deixa dados
   // apagados aparecendo nas colunas Atual/Anterior do modal.
   const [historyEvents, setHistoryEvents] = useState<CoinRateChange[] | null>(null);
@@ -130,10 +140,23 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   };
 
   // Há alterações pendentes? (comparação com o que está salvo)
-  const isDirty = useMemo(
-    () => SERVER_OPTIONS.some(server => touched[server] && (drafts[server] ?? "").trim() !== rateText(getServerCoinRate(savedRates, server))),
-    [drafts, savedRates, touched],
-  );
+  const isDirty = useMemo(() =>
+    SERVER_OPTIONS.some(server => touched[server] && (drafts[server] ?? "").trim() !== rateText(getServerCoinRate(savedRates, server))) ||
+    Object.entries(buyDrafts).some(([server, value]) => value.trim() !== rateText(getServerCoinRate(trading.buyRates, server))) ||
+    (feeDraft !== null && feeDraft.trim() !== (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))),
+    [drafts, savedRates, touched, buyDrafts, feeDraft, trading]);
+  // Prévia ignora dados inválidos ou removidos, sem usar uma cotação antiga.
+  const preview = useMemo(() => {
+    const buys = {...trading.buyRates}, sales = {...savedRates};
+    for (const server of SERVER_OPTIONS) {
+      const key = serverKey(server);
+      if (Object.prototype.hasOwnProperty.call(buyDrafts, server)) { const value = parseDecimalKk(buyDrafts[server]); if (value === null) delete buys[key]; else buys[key] = value; }
+      if (touched[server]) { const value = parseDecimalKk(drafts[server] || ""); if (value === null) delete sales[key]; else sales[key] = value; }
+    }
+    let fee = trading.feePercent;
+    if (feeDraft !== null) { const text = feeDraft.trim().replace(",", "."); fee = /^\d+(?:\.\d{1,2})?$/.test(text) && Number(text) <= 100 ? Number(text) : null; }
+    return {buys, sales, fee};
+  }, [trading, savedRates, buyDrafts, touched, drafts, feeDraft]);
 
   /** Restaura os rascunhos para os valores salvos (descarta edições). */
   const resetDrafts = () => {
@@ -141,7 +164,8 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     for (const server of SERVER_OPTIONS) next[server] = rateText(getServerCoinRate(savedRates, server));
     setDrafts(next);
     setTouched({});
-    setErrors({});
+    setBuyDrafts({}); setFeeDraft(null);
+    setErrors({}); setSaveError("");
   };
 
   /**
@@ -164,20 +188,32 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
       }
       nextRates[serverKey(server)] = parsed;
     }
+    const buyEdits: Record<string, number | null> = {};
+    for (const [server, raw] of Object.entries(buyDrafts)) {
+      const text = raw.trim(); const value = text ? parseDecimalKk(text) : null;
+      if (text && value === null) { nextErrors[`buy:${server}`] = "Número > 0 com até 1 casa decimal"; continue; }
+      if ((value ?? 0) !== getServerCoinRate(trading.buyRates, server)) buyEdits[server] = value;
+    }
+    let feeEdit: number | null = null;
+    if (feeDraft !== null) {
+      const text = feeDraft.trim().replace(",", ".");
+      if (!/^\d+(?:\.\d{1,2})?$/.test(text) || Number(text) > 100) nextErrors.fee = "Taxa de 0 a 100%, com até duas casas decimais.";
+      else if (Number(text) !== trading.feePercent) feeEdit = Number(text);
+    }
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
       return;
     }
     setSaving(true);
     try {
-      const result = await persistCoinRates(nextRates);
+      const result = await persistCoinRates(nextRates, {buyEdits, feeEdit});
       if (!result.remoteOk) { setSaveError("Não foi possível salvar no servidor. Tente novamente."); return; }
       setSaveError("");
       setChartVersion(current => current + 1);
       const actual = readLocalCoinRates();
       setSavedRates(actual);
       setDrafts(Object.fromEntries(SERVER_OPTIONS.map(server => [server, rateText(getServerCoinRate(actual, server))])));
-      setTouched({});
+      setTouched({}); setBuyDrafts({}); setFeeDraft(null); setErrors({});
       setSavedFlash(true);
       window.setTimeout(() => setSavedFlash(false), 1800);
     } finally {
@@ -216,11 +252,13 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
           <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
           {showChart && <ServerCoinRateChart key={`${currentUser?.uid || ""}:${chartVersion}`} events={historyEvents} officialRates={savedRates} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
           {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
-          <div className="mt-3 mb-1 text-[10px] font-bold uppercase text-slate-400">Venda · k por 1.000 RC</div>
+          <label className="mt-3 mb-2 flex items-center gap-2 text-[10px] font-bold text-slate-300">Taxa sobre a venda <input aria-label="Taxa de negociação em porcentagem" value={feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))} onChange={event => {setFeeDraft(event.target.value); setErrors(prev => ({...prev, fee:""}));}} disabled={!isBoss || saving} inputMode="decimal" className="w-16 rounded border border-white/15 bg-black/40 px-2 py-1 text-right text-amber-100" /> %</label>
+          {errors.fee && <p role="alert" className="text-[10px] text-red-400">{errors.fee}</p>}
+          <div className="mt-3 mb-1 flex items-center text-[10px] font-bold uppercase text-slate-400"><span className="flex-1">Servidor</span><span className="w-20 text-center">Compra</span><span className="w-20 text-center">Venda</span></div>
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
             {SERVER_OPTIONS.map(server => {
               const saved = getServerCoinRate(savedRates, server);
-              const draft = drafts[server] ?? "";
+              const draft = touched[server] ? drafts[server] ?? "" : rateText(saved);
               const error = errors[server];
               const dirty = draft.trim() !== rateText(saved);
               // Histórico do servidor: entrada ausente = taxa migrada/nunca
@@ -237,6 +275,9 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
                   <div className="flex items-center gap-2">
                     <Globe size={11} className="text-sky-400 flex-shrink-0" />
                     <ServerNameBadge server={server} className="flex-1" nameClassName="text-[11px] font-bold" />
+                    <div className="relative flex-shrink-0">
+                      <input aria-label={`Compra do RC em ${server} (k por 1000 RC)`} value={buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server))} onChange={event => {setBuyDrafts(prev => ({...prev, [server]:event.target.value})); setErrors(prev => ({...prev, [`buy:${server}`]:""}));}} disabled={!isBoss || saving} inputMode="decimal" placeholder="—" className="w-20 rounded-lg border border-white/10 bg-black/40 px-2 py-1 text-right text-[11px] text-sky-200 disabled:opacity-50" />
+                    </div>
                     <div className="relative flex-shrink-0">
                       <input
                         type="text"
@@ -273,18 +314,19 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
                       <span className="text-slate-600 truncate">{prevDate ? `· ${historyDateText(prevDate)}` : "· —"}</span>
                     </span>
                   </div>
-                  {error && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400 leading-snug">{error}</p>}
+                  {error && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400 leading-snug">Venda: {error}</p>}
+                  {errors[`buy:${server}`] && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400">Compra: {errors[`buy:${server}`]}</p>}
                 </li>
               );
             })}
           </ul>
-          <ServerCoinArbitrage sellRates={savedRates} isBoss={isBoss} />
+          <ServerCoinArbitrage buyRates={preview.buys} sellRates={preview.sales} feePercent={preview.fee} preview={isDirty} />
         </div>
 
         {/* Rodapé — ações */}
         <div className="px-4 py-2.5 border-t border-white/5 bg-black/30 flex items-center gap-2 flex-shrink-0">
           <p className="flex-1 text-[9px] text-slate-500 leading-snug">
-            Salvar sincroniza as cotações e o histórico entre dispositivos.
+            Salvar sincroniza compra, venda e taxa; o histórico registra as vendas.
           </p>
           <button
             type="button"
