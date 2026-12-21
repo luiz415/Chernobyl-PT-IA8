@@ -5,6 +5,7 @@ import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { ServerNameBadge } from "./ServerIdentity";
 import { useAuth } from "../context/AuthContext";
 import ServerCoinRateChart from "./ServerCoinRateChart";
+import ServerCoinArbitrage from "./ServerCoinArbitrage";
 import { continuousCoinRates, type CoinRateChange } from "../utils/coinRateTimeline";
 import {
   SERVER_COIN_RATES_EVENT,
@@ -58,7 +59,8 @@ interface Props {
 }
 
 export default function ServerCoinRatesModal({ onClose }: Props) {
-  const {currentUser} = useAuth();
+  const {currentUser, userProfile} = useAuth();
+  const isBoss = userProfile?.role === "Boss";
   // Cotações persistidas (espelho local, mantido vivo pelo listener de
   // appSettings/global do App). O evento cobre alterações feitas em OUTRO
   // local (ex.: Lista de Itens aberta em paralelo ou outro dispositivo).
@@ -148,6 +150,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
    * fica marcada — nada é gravado parcialmente.
    */
   const handleSave = async () => {
+    if (!isBoss) return;
     const nextErrors: Record<string, string> = {};
     const nextRates: BazaarCoinRates = {...readLocalCoinRates()};
     for (const server of SERVER_OPTIONS) {
@@ -213,6 +216,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
           <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
           {showChart && <ServerCoinRateChart key={`${currentUser?.uid || ""}:${chartVersion}`} events={historyEvents} officialRates={savedRates} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
           {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
+          <div className="mt-3 mb-1 text-[10px] font-bold uppercase text-slate-400">Venda · k por 1.000 RC</div>
           <ul className="divide-y divide-white/5 rounded-xl border border-white/10 bg-white/[0.02] overflow-hidden">
             {SERVER_OPTIONS.map(server => {
               const saved = getServerCoinRate(savedRates, server);
@@ -237,6 +241,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
                       <input
                         type="text"
                         inputMode="decimal"
+                        disabled={!isBoss || saving}
                         value={draft}
                         onChange={e => setDraft(server, e.target.value.replace(/[^\d.,]/g, ""))}
                         placeholder="—"
@@ -273,6 +278,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
               );
             })}
           </ul>
+          <ServerCoinArbitrage sellRates={savedRates} isBoss={isBoss} />
         </div>
 
         {/* Rodapé — ações */}
@@ -292,7 +298,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
           <button
             type="button"
             onClick={() => { void handleSave(); }}
-            disabled={saving || (!isDirty && !savedFlash)}
+            disabled={!isBoss || saving || (!isDirty && !savedFlash)}
             className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[10px] font-black transition-all cursor-pointer flex-shrink-0 disabled:cursor-not-allowed ${
               savedFlash
                 ? "bg-emerald-500 text-black"
