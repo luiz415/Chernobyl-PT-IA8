@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
+import ServerCatalogAdmin from "./ServerCatalogAdmin";
 import {
   Shield,
   ShieldAlert,
@@ -2069,6 +2070,7 @@ export default function BossAdminPanel({ open, onClose, minAverage = 10, globalS
 
           {activeTab === "settings" && (
             <div className="flex flex-col gap-4">
+              <ServerCatalogAdmin />
               {/* Card: Média Mínima de Doação/PT */}
               <div className="bg-[var(--th-n-panel)] border border-white/5 rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between border-b border-white/5 pb-2">

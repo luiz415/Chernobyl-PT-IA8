@@ -90,7 +90,7 @@ if (hasValidConfig) {
   console.log("No valid Firebase config detected. Running in Simulation Mode (Offline Sandbox).");
 }
 
-export { auth, db, rtdb, isSimulationMode };
+export { auth, db, rtdb, isSimulationMode, useFirebaseEmulators, emulatorHost };
 export {
   onSnapshot,
   setDoc,

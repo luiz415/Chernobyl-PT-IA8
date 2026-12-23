@@ -79,3 +79,6 @@ export { saveServerItemList } from "./serverItemList.js";
 
 // Operações com travas de ativação para compatibilidade de clientes.
 export { manageServerCatalog } from "./serverCatalog.js";
+
+// Inicialização explícita e transacional; não ativa gravações nem merge.
+export { initializeServerCatalog } from "./serverCatalogInitialize.js";

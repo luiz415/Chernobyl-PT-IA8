@@ -7,8 +7,8 @@ export interface CatalogEntry {
   aliases: string[];
   active: boolean;
   successorId: string | null;
-  pvpType: "Open PVP" | "Retro PVP" | "Non PVP";
-  transferOpen: boolean;
+  pvpType: "Open PVP" | "Retro PVP" | "Non PVP" | null;
+  transferOpen: boolean | null;
 }
 export interface CatalogProjection {
   entries: readonly CatalogEntry[];
@@ -26,7 +26,7 @@ export function projectServerCatalog(raw: unknown): CatalogProjection {
   const entries = raw.map((value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Servidor inválido.");
     const row = value as Record<string, unknown>;
-    if (!validId(row.id) || !validName(row.name) || !Array.isArray(row.aliases) || row.aliases.length > 100 || !row.aliases.every(validName) || typeof row.active !== "boolean" || !(row.successorId === null || validId(row.successorId)) || row.active !== (row.successorId === null) || (row.pvpType !== "Open PVP" && row.pvpType !== "Retro PVP" && row.pvpType !== "Non PVP") || typeof row.transferOpen !== "boolean") throw new Error("Servidor inválido.");
+    if (!validId(row.id) || !validName(row.name) || !Array.isArray(row.aliases) || row.aliases.length > 100 || !row.aliases.every(validName) || typeof row.active !== "boolean" || !(row.successorId === null || validId(row.successorId)) || row.active !== (row.successorId === null) || !((row.pvpType === "Open PVP" || row.pvpType === "Retro PVP" || row.pvpType === "Non PVP") && typeof row.transferOpen === "boolean" || (!row.active && row.pvpType === null && row.transferOpen === null))) throw new Error("Servidor inválido.");
     if (ids.has(row.id)) throw new Error("ID duplicado.");
     const entry: CatalogEntry = {id:row.id, name:row.name, aliases:[...row.aliases], active:row.active, successorId:row.successorId, pvpType:row.pvpType, transferOpen:row.transferOpen};
     ids.set(entry.id,entry);

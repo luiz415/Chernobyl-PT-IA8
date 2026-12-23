@@ -2,7 +2,7 @@
 
 ## Situação desta entrega
 
-**Ainda não há gerenciamento dinâmico ou merge operacional.** Foi criado apenas um núcleo experimental de regras de identidade e testes puros; ele não está ligado ao BossAdminPanel, ao Firestore, à interface, ao Electron nem às Cloud Functions. Não inicializa catálogo e não executa migrações. Há infraestrutura preparatória para listas por servidor e regras locais ainda não implantadas, mas sem catálogo ou cliente conectado. O modelo isolado não deve ser usado como autorização ou como formato final de persistência. A aplicação continua usando a lista antiga.
+**Ainda não há gerenciamento dinâmico ou merge operacional.** Há código preparatório para inicializar/consultar um catálogo e copiar explicitamente uma lista local ao Firestore pelo BossAdminPanel, mas a aplicação continua usando a lista antiga e o Bazaar ainda não utiliza a cópia remota. Esse código não foi implantado nem executado em dados reais. O modelo isolado não deve ser usado como autorização ou como formato final de persistência.
 
 Foi escolhido não ativar um catálogo parcialmente integrado: isso faria alguns clientes aceitarem novos servidores enquanto outras partes os ignorariam ou usariam valores incorretos. Não houve deploy ou alteração de dados reais. A atualização posterior também adiciona uma prévia pura e isolada de transformação de personagens e importação da lista; não executa migração.
 
@@ -65,3 +65,12 @@ Os testes desta etapa usam transações simuladas em memória; eles não comprov
 `manageServerCatalog` prepara criação, edição/renomeação e merge transacionais no backend, com perfil Boss aprovado, revisão otimista, reserva de nomes/aliases, evento e importação da lista explicitamente indicada. A coleção de nomes é privada; regras locais negam escrita direta nas coleções de catálogo, nomes, metadados e auditoria. A Function falha fechada sem `writeEnabled`, e o merge exige `mergeEnabled` separadamente. Nenhuma trava foi ativada, dado real modificado ou deploy realizado.
 
 A projeção `serverCatalogProjection` separa origem histórica de servidor atual; ainda não alimenta UI, cálculos, Telegram ou filtros. Persistem bloqueios: povoar catálogo e aliases legados sem inventar associações, conciliar histórico e cotações armazenados por nome (incluindo chaves órfãs), migrar listas locais com confirmação, cobrir clientes antigos e testar regras/transações em emulador. As operações de backend são base preparatória, não um sistema operacional de merge.
+
+
+## Preparação do catálogo e cópia explícita — etapa atual
+
+A Function `initializeServerCatalog` cria um baseline em uma transação após confirmação e autorização de Boss aprovado. Ela falha se já houver catálogo, índices, listas ou metadados; não sobrescreve dados e cria `writeEnabled` e `mergeEnabled` desligados. O baseline replica os servidores ativos e metadados conhecidos, registra origens antigas distintas quando documentadas e preserva as formas ambíguas Infernum 1/2/3 como nomes reservados, sem sucessor. Metadados históricos desconhecidos são `null`, não inferidos. Timestamps da inicialização dizem respeito ao cadastro técnico, não a datas reais dos merges históricos.
+
+Na seção Configurações do BossAdminPanel, há uma consulta explícita, inicialização mediante confirmação e uma prévia para escolher uma lista local deste dispositivo. O usuário confirma cada cópia; `expectedRevision: 0` impede substituir uma lista remota já existente. O código relê e compara a lista local com a prévia antes de chamar o backend e não apaga nem altera os dados locais. Se houver mais de um dispositivo, cada cópia pode ser diferente e o Boss escolhe qual enviar. A cópia remota **ainda não é consumida nem sincronizada automaticamente pelo Bazaar**; não é possível afirmar que o aplicativo já usa o Firestore como fonte dessa lista. A lista legada única sem mapa por servidor também não é importada silenciosamente e requer revisão.
+
+Não foram implementados criação/edição/merge pela interface, ativação das travas, integração dinâmica com consumidores, Telegram ou corte de versões antigas. O ambiente não tinha Java nem Firebase CLI; os testes de inicialização, autorização e colisões foram simulados em memória, não executados em emulador. Nenhum deploy, inicialização remota ou migração real foi realizado.
