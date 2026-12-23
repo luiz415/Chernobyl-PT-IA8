@@ -430,12 +430,27 @@ export async function resetCoinRateHistory(): Promise<void> {
   }
 }
 
-export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEdits: Record<string, number | null>; feeEdit: number | null }): Promise<{ remoteOk: boolean }> {
+class CoinRateEditConflict extends Error {}
+
+export interface CoinRateEditGuard {
+  saleEdits: BazaarCoinRates;
+  expectedSales: BazaarCoinRates;
+  expectedBuys: BazaarCoinRates;
+  expectedFee?: number | null;
+}
+export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEdits: Record<string, number | null>; feeEdit: number | null }, guard?: CoinRateEditGuard): Promise<{ remoteOk: boolean; conflict?: boolean }> {
   const clean = sanitizeCoinRates(rates);
   const before = readLocalCoinRates();
   const edits: BazaarCoinRates = {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(clean)])) {
     if ((before[key] || 0) !== (clean[key] || 0)) edits[key] = clean[key] || 0;
+  }
+  if (guard) {
+    for (const key of Object.keys(edits)) delete edits[key];
+    for (const [key, value] of Object.entries(guard.saleEdits)) {
+      if (!key || !Number.isFinite(value) || value < 0) return {remoteOk:false};
+      edits[key] = value;
+    }
   }
   const buyEdits: Record<string, number | null> = {};
   for (const [server, value] of Object.entries(trading?.buyEdits || {})) {
@@ -446,8 +461,17 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
   const feeEdit = trading?.feeEdit ?? null;
   if (feeEdit !== null && (!Number.isFinite(feeEdit) || feeEdit < 0 || feeEdit > 100)) return { remoteOk: false };
   if (!Object.keys(edits).length && !Object.keys(buyEdits).length && feeEdit === null) return { remoteOk: true };
+  const hasConflict = (sales: BazaarCoinRates, buys: BazaarCoinRates, fee: number | null) => !!guard && (
+    Object.keys(edits).some(key => (sales[key] || 0) !== (guard.expectedSales[key] || 0) && (sales[key] || 0) !== edits[key]) ||
+    Object.keys(buyEdits).some(key => (buys[key] || 0) !== (guard.expectedBuys[key] || 0) && (buys[key] || 0) !== (buyEdits[key] || 0)) ||
+    (feeEdit !== null && fee !== guard.expectedFee && fee !== feeEdit)
+  );
   const at = Date.now();
+  // O autosave não pode informar sucesso remoto quando Firebase não existe.
+  if (guard && !isSimulationMode && !db) return {remoteOk:false};
   if (isSimulationMode || !db) {
+    const currentTrading = readTradingSettings();
+    if (hasConflict(before, currentTrading.buyRates, currentTrading.feePercent)) return {remoteOk:false, conflict:true};
     const history = loadUIState<SimHistory>(SIM_TIMELINE_V2_KEY, {});
     const updated: SimHistory = {...history};
     for (const [server, rate] of Object.entries(edits)) {
@@ -488,6 +512,8 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
       const snap = await transaction.get(ref);
       const data = snap.exists() ? snap.data() : {};
       const remote = sanitizeCoinRates(data.serverCoinRates);
+      const currentTrading = sanitizeTradingSettings(data.serverCoinBuyRates, data.coinMarketFeePercent);
+      if (hasConflict(remote, currentTrading.buyRates, currentTrading.feePercent)) throw new CoinRateEditConflict();
       const next = {...remote};
       const actual: BazaarCoinRates = {};
       for (const [key, value] of Object.entries(edits)) {
@@ -508,7 +534,6 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
         nextEntries[refs[server].eventId] = {at: serverTimestamp(), rate: actual[server]};
         transaction.set(refs[server].active, {server, entries:nextEntries});
       }
-      const currentTrading = sanitizeTradingSettings(data.serverCoinBuyRates, data.coinMarketFeePercent);
       const buyRates = {...currentTrading.buyRates};
       for (const [key, value] of Object.entries(buyEdits)) { if (value === null) delete buyRates[key]; else buyRates[key] = value; }
       const patch: Record<string, unknown> = {};
@@ -525,13 +550,17 @@ export async function persistCoinRates(rates: BazaarCoinRates, trading?: { buyEd
       return {next, summary, salesChanged: pages.length > 0};
     });
     if (result.salesChanged) {
-      writeLocalCoinRateHistory(result.summary);
-      writeLocalCoinRates(result.next);
+      // No autosave, o listener global é a fonte do espelho: uma resposta de
+      // transação atrasada não deve substituir um snapshot remoto mais recente.
+      if (!guard) {
+        writeLocalCoinRateHistory(result.summary);
+        writeLocalCoinRates(result.next);
+      }
       notifyCoinRateHistoryChanged();
     }
     return { remoteOk: true };
-  } catch {
-    return { remoteOk: false };
+  } catch (error) {
+    return { remoteOk: false, conflict: error instanceof CoinRateEditConflict };
   }
 }
 

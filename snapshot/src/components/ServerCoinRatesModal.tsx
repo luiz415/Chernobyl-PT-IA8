@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { acceptDecimalDraft } from "../utils/numericDraft";
 import { createPortal } from "react-dom";
-import { X, Coins, Globe, Check, RotateCcw } from "lucide-react";
+import { X, Coins, Globe, Check, RotateCcw, LoaderCircle, CircleAlert } from "lucide-react";
 import { SERVER_OPTIONS, serverKey } from "../constants/servers";
 import { ServerNameBadge } from "./ServerIdentity";
 import { useAuth } from "../context/AuthContext";
@@ -35,7 +35,7 @@ import {
 // • "Coin (k)" = quantos k equivalem a 1000 RC (convenção histórica).
 // • Campo vazio = cotação NÃO CONFIGURADA (os cálculos exibem "—"; nunca
 //   inventamos conversão nem herdamos de outro servidor).
-// • Salvar usa uma transação para as cotações e páginas históricas dos
+// • O salvamento automático usa uma transação para as cotações e páginas históricas dos
 //   servidores alterados; o backend restringe as gravações ao Boss.
 // ============================================================================
 
@@ -112,7 +112,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   }, [historyEvents, savedRates]);
 
   // Rascunho de edição por servidor (texto pt-BR). Inicializado UMA vez com
-  // os valores salvos; o que o Boss digitar prevalece até Salvar/Restaurar.
+  // os valores salvos; alterações válidas são gravadas após uma pausa.
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     const rates = readLocalCoinRates();
@@ -122,19 +122,16 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
-  const [savedFlash, setSavedFlash] = useState(false);
+  const [saveBlocked, setSaveBlocked] = useState(false);
+  const savingRef = useRef(false);
+  const baselines = useRef<{sales: BazaarCoinRates; buys: BazaarCoinRates; fee?: number | null}>({sales:{}, buys:{}});
   const [showChart, setShowChart] = useState(false);
-  const [chartVersion, setChartVersion] = useState(0);
   const [saveError, setSaveError] = useState("");
 
-  // Esc fecha (padrão dos demais modais do app).
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) { if (e.key === "Escape" && !showChart) onClose(); }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, showChart]);
-
   const setDraft = (server: string, value: string) => {
+    const key = serverKey(server);
+    if (!(key in baselines.current.sales)) baselines.current.sales[key] = getServerCoinRate(savedRates, server);
+    setSaveBlocked(false); setSaveError("");
     setTouched(current => ({...current, [server]: true}));
     setDrafts(d => ({ ...d, [server]: value }));
     setErrors(e => {
@@ -174,16 +171,16 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     setDrafts(next);
     setTouched({});
     setBuyDrafts({}); setFeeDraft(null);
-    setErrors({}); setSaveError("");
+    setErrors({}); setSaveError(""); setSaveBlocked(false);
+    baselines.current = {sales:{}, buys:{}};
   };
 
   /**
-   * Valida TODAS as linhas e grava o mapa completo UMA única vez (fonte
-   * única; remoções também persistem). Linha inválida bloqueia o salvar e
-   * fica marcada — nada é gravado parcialmente.
+   * Valida os rascunhos e grava apenas campos alterados em uma transação.
+   * Rascunho inválido bloqueia a gravação do lote e permanece marcado.
    */
-  const handleSave = async () => {
-    if (!isBoss) return;
+  const handleSave = async (closeAfter = false) => {
+    if (!isBoss || savingRef.current) return;
     const nextErrors: Record<string, string> = {};
     const nextRates: BazaarCoinRates = {...readLocalCoinRates()};
     for (const server of SERVER_OPTIONS) {
@@ -201,39 +198,86 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
     for (const [server, raw] of Object.entries(buyDrafts)) {
       const text = raw.trim(); const value = text ? parseDecimalKk(text) : null;
       if (text && value === null) { nextErrors[`buy:${server}`] = "Número > 0 com até 1 casa decimal"; continue; }
-      if ((value ?? 0) !== getServerCoinRate(trading.buyRates, server)) buyEdits[server] = value;
+      if ((value ?? 0) !== (baselines.current.buys[serverKey(server)] || 0)) buyEdits[server] = value;
     }
     let feeEdit: number | null = null;
     if (feeDraft !== null) {
       const text = feeDraft.trim().replace(",", ".");
       if (!/^\d+(?:\.\d{1,2})?$/.test(text) || Number(text) > 100) nextErrors.fee = "Taxa de 0 a 100%, com até duas casas decimais.";
-      else if (Number(text) !== trading.feePercent) feeEdit = Number(text);
+      else if (Number(text) !== baselines.current.fee) feeEdit = Number(text);
     }
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
+      setSaveBlocked(true);
+      setSaveError("Corrija os campos inválidos antes de salvar.");
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
-      const result = await persistCoinRates(nextRates, {buyEdits, feeEdit});
-      if (!result.remoteOk) { setSaveError("Não foi possível salvar no servidor. Tente novamente."); return; }
+      const saleEdits: BazaarCoinRates = {};
+      for (const server of SERVER_OPTIONS) {
+        const key = serverKey(server);
+        const value = nextRates[key] || 0;
+        if (touched[server] && value !== (baselines.current.sales[key] || 0)) saleEdits[key] = value;
+      }
+      const result = await persistCoinRates(nextRates, {buyEdits, feeEdit}, {
+        saleEdits, expectedSales: baselines.current.sales, expectedBuys: baselines.current.buys, expectedFee: baselines.current.fee,
+      });
+      if (!result.remoteOk) {
+        setSaveBlocked(true);
+        setSaveError(result.conflict ? "Este campo mudou em outro dispositivo. Descarte a edição e confira o valor atualizado antes de editar novamente." : "Não foi possível salvar. Edite novamente para tentar ou descarte a alteração.");
+        return;
+      }
       setSaveError("");
-      setChartVersion(current => current + 1);
       const actual = readLocalCoinRates();
       setSavedRates(actual);
       setDrafts(Object.fromEntries(SERVER_OPTIONS.map(server => [server, rateText(getServerCoinRate(actual, server))])));
       setTouched({}); setBuyDrafts({}); setFeeDraft(null); setErrors({});
-      setSavedFlash(true);
-      window.setTimeout(() => setSavedFlash(false), 1800);
+      baselines.current = {sales:{}, buys:{}};
+      setSaveBlocked(false);
+      if (closeAfter) onClose();
+    } catch {
+      setSaveBlocked(true); setSaveError("Não foi possível salvar. Edite novamente para tentar ou descarte a alteração.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
+  // Uma única transação após a pausa; campos permanecem desativados durante
+  // a gravação para que uma resposta antiga não descarte uma edição nova.
+  useEffect(() => {
+    if (!isBoss || !isDirty || saving || saveBlocked) return;
+    const timer = window.setTimeout(() => { void handleSave(); }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [isBoss, isDirty, saving, saveBlocked, drafts, touched, buyDrafts, feeDraft]);
+
+  useEffect(() => {
+    if (!isDirty && !saving) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isDirty, saving]);
+
+  const requestClose = () => {
+    if (savingRef.current) return;
+    if (isDirty) {
+      if (saveBlocked) {
+        if (window.confirm("Existem alterações não salvas. Deseja descartá-las e fechar?")) onClose();
+      } else void handleSave(true);
+    } else onClose();
+  };
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) { if (e.key === "Escape" && !showChart) requestClose(); }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   return createPortal(
     <div
       className="fixed inset-0 z-[500] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
-      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={e => { if (e.target === e.currentTarget) requestClose(); }}
     >
       <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-gradient-to-b from-[#141017] to-[#0b0a10] shadow-[0_0_60px_rgba(245,158,11,0.08)] shadow-black/70 flex flex-col max-h-[90vh] sm:max-h-[84vh] overflow-hidden">
         {/* Cabeçalho */}
@@ -250,7 +294,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
                 </p>
               </div>
             </div>
-            <button onClick={onClose} className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/5 transition-colors cursor-pointer flex-shrink-0">
+            <button onClick={requestClose} className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/5 transition-colors cursor-pointer flex-shrink-0">
               <X size={16} />
             </button>
           </div>
@@ -259,9 +303,8 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
         {/* Lista de servidores */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
           <button type="button" onClick={() => setShowChart(current => !current)} aria-expanded={showChart} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/10">Ver Gráfico/Histórico</button>
-          {showChart && <ServerCoinRateChart key={`${currentUser?.uid || ""}:${chartVersion}`} events={historyEvents} officialRates={savedRates} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
-          {saveError && <p role="alert" className="mt-2 text-xs text-rose-300">{saveError}</p>}
-          <label className="mt-3 mb-2 flex w-fit items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] font-bold text-amber-200">Taxa Market <input aria-label="Taxa Market em porcentagem" value={feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))} onChange={event => {if (!acceptDecimalDraft(event.currentTarget, feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ",")), 2)) { setErrors(prev => ({...prev, fee:"Use apenas números e até duas casas decimais."})); return; } setFeeDraft(event.target.value); setErrors(prev => ({...prev, fee:""}));}} disabled={!isBoss || saving} inputMode="decimal" className="w-16 rounded border border-white/15 bg-black/40 px-2 py-1 text-right text-amber-100" /> %</label>
+          {showChart && <ServerCoinRateChart key={currentUser?.uid || ""} events={historyEvents} officialRates={savedRates} error={historyError} onRetry={() => setHistoryReload(value => value + 1)} onClose={() => setShowChart(false)} />}
+          <label className="mt-3 mb-2 flex w-fit items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-[11px] font-bold text-amber-200">Taxa Market <input aria-label="Taxa Market em porcentagem" value={feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ","))} onChange={event => {if (!acceptDecimalDraft(event.currentTarget, feeDraft ?? (trading.feePercent === null ? "" : String(trading.feePercent).replace(".", ",")), 2)) { setErrors(prev => ({...prev, fee:"Use apenas números e até duas casas decimais."})); return; } if (baselines.current.fee === undefined) baselines.current.fee = trading.feePercent; setSaveBlocked(false); setSaveError(""); setFeeDraft(event.target.value); setErrors(prev => ({...prev, fee:""}));}} disabled={!isBoss || saving} inputMode="decimal" className="w-16 rounded border border-white/15 bg-black/40 px-2 py-1 text-right text-amber-100" /> %</label>
           {errors.fee && <p role="alert" className="text-[10px] text-red-400">{errors.fee}</p>}
           <div className="mt-3 mb-1 grid grid-cols-[minmax(0,1fr)_64px_76px_76px] gap-1 px-2 text-[9px] font-bold uppercase tracking-wide text-slate-400"><span>Servidor</span><span className="text-center">Margem</span><span className="text-center">Compra</span><span className="text-center">Venda</span></div>
           <ul className="space-y-1.5">
@@ -284,7 +327,7 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
                       {top && <span className="block text-[9px] font-black text-amber-300">TOP {top}</span>}
                       <span className={`text-[11px] font-black ${!ranked ? "text-slate-500" : ranked.row.net > 0 ? "text-emerald-300" : ranked.row.net < 0 ? "text-rose-300" : "text-slate-400"}`}>{ranked ? marginText(ranked.row.returnPercent) : "—"}</span>
                     </div>
-                    <div className="min-w-0"><input aria-label={`Compra do RC em ${server} (k por 1000 RC)`} value={buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server))} onChange={event => {if (!acceptDecimalDraft(event.currentTarget, buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server)), 1)) { setErrors(prev => ({...prev, [`buy:${server}`]:"Use apenas números e até uma casa decimal."})); return; } setBuyDrafts(prev => ({...prev, [server]:event.target.value})); setErrors(prev => ({...prev, [`buy:${server}`]:""}));}} disabled={!isBoss || saving} inputMode="decimal" placeholder="—" className="w-full rounded-lg border border-sky-500/25 bg-black/40 px-2 py-1 text-right text-[11px] font-mono text-sky-200 disabled:opacity-50" /><HistoryIndicator {...buyIndicator} /></div>
+                    <div className="min-w-0"><input aria-label={`Compra do RC em ${server} (k por 1000 RC)`} value={buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server))} onChange={event => {if (!acceptDecimalDraft(event.currentTarget, buyDrafts[server] ?? rateText(getServerCoinRate(trading.buyRates, server)), 1)) { setErrors(prev => ({...prev, [`buy:${server}`]:"Use apenas números e até uma casa decimal."})); return; } const key = serverKey(server); if (!(key in baselines.current.buys)) baselines.current.buys[key] = getServerCoinRate(trading.buyRates, server); setSaveBlocked(false); setSaveError(""); const value = event.target.value; setBuyDrafts(prev => ({...prev, [server]:value})); setErrors(prev => ({...prev, [`buy:${server}`]:""}));}} disabled={!isBoss || saving} inputMode="decimal" placeholder="—" className="w-full rounded-lg border border-sky-500/25 bg-black/40 px-2 py-1 text-right text-[11px] font-mono text-sky-200 disabled:opacity-50" /><HistoryIndicator {...buyIndicator} /></div>
                     <div className="min-w-0"><div className="relative"><input type="text" inputMode="decimal" disabled={!isBoss || saving} value={draft} onChange={e => { if (!acceptDecimalDraft(e.currentTarget, draft, 1)) { setErrors(prev => ({...prev, [server]:"Use apenas números e até uma casa decimal."})); return; } setDraft(server, e.target.value); }} placeholder="—" aria-label={`Venda do RC em ${server} (k por 1000 RC)`} className={`w-full rounded-lg border bg-black/40 pl-2 pr-5 py-1 text-right text-[11px] font-mono tabular-nums outline-none ${error ? "border-red-500/60 text-red-300" : dirty ? "border-amber-300 text-amber-100" : "border-amber-500/50 text-amber-100 focus:border-amber-300"}`} /><span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-amber-500/70 pointer-events-none">k</span></div><HistoryIndicator {...saleIndicator} /></div>
                   </div>
                   {error && <p className="mt-0.5 pl-[19px] text-[9px] text-red-400 leading-snug">Venda: {error}</p>}
@@ -296,32 +339,12 @@ export default function ServerCoinRatesModal({ onClose }: Props) {
           <p className="mt-2 text-[9px] text-slate-500">Margem líquida por servidor · valores em k por 1.000 RC{isDirty ? " · prévia não salva" : ""}. Datas e variações referem-se às alterações salvas.</p>
         </div>
 
-        {/* Rodapé — ações */}
-        <div className="px-4 py-2.5 border-t border-white/5 bg-black/30 flex items-center gap-2 flex-shrink-0">
-          <p className="flex-1 text-[9px] text-slate-500 leading-snug">
-            Salvar sincroniza compra, venda e taxa; o histórico registra as vendas.
-          </p>
-          <button
-            type="button"
-            onClick={resetDrafts}
-            disabled={!isDirty || saving}
-            title="Descartar as edições e voltar aos valores salvos"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 bg-white/5 text-slate-300 text-[10px] font-bold hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex-shrink-0"
-          >
-            <RotateCcw size={11} /> Restaurar
-          </button>
-          <button
-            type="button"
-            onClick={() => { void handleSave(); }}
-            disabled={!isBoss || saving || (!isDirty && !savedFlash)}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[10px] font-black transition-all cursor-pointer flex-shrink-0 disabled:cursor-not-allowed ${
-              savedFlash
-                ? "bg-emerald-500 text-black"
-                : "bg-gradient-to-r from-amber-700/80 to-amber-600/80 hover:from-amber-600 hover:to-amber-500 border border-amber-500/40 text-black disabled:opacity-40"
-            }`}
-          >
-            <Check size={11} /> {savedFlash ? "Salvo!" : saving ? "Salvando..." : "Salvar"}
-          </button>
+        {/* Estado por ícones; título e aria-label explicam falhas e conflitos. */}
+        <div className="px-4 py-2.5 border-t border-white/5 bg-black/30 flex items-center justify-end gap-3 flex-shrink-0">
+          {isDirty && <button type="button" onClick={resetDrafts} disabled={saving} title="Descartar alterações pendentes" aria-label="Descartar alterações pendentes" className="text-slate-400 hover:text-white disabled:opacity-40"><RotateCcw size={15} /></button>}
+          <span role="status" tabIndex={0} aria-label={saveError || (saving || isDirty ? "Salvando alterações" : "Alterações salvas")} title={saveError || (saving || isDirty ? "Salvando alterações" : "Alterações salvas")}>
+            {saveError ? <CircleAlert size={15} className="text-rose-400" /> : saving || isDirty ? <LoaderCircle size={15} className="animate-spin text-amber-300" /> : <Check size={15} className="text-emerald-400" />}
+          </span>
         </div>
       </div>
     </div>,
