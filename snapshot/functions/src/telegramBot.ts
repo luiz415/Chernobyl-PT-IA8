@@ -1,4 +1,5 @@
 import { getApps, initializeApp } from "firebase-admin/app";
+import { loadTelegramServerDisplay } from "./serverDisplay.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
 import { onRequest } from "firebase-functions/v2/https";
@@ -651,7 +652,19 @@ async function handleBidsCommand(chatId: string, uid: string, nowMs: number, bot
   });
 
   // ── Montagem (ordenada/paginada no núcleo puro) e envio sequencial ──────
-  const messages = buildBidsMessages(Array.from(byAuctionId.values()), offsetMinutes, nowMs);
+  let entries = Array.from(byAuctionId.values());
+  if (entries.length > 0) {
+    try {
+      const displayServer = await loadTelegramServerDisplay(firestore);
+      // Apenas apresentação. RC acima usa sempre o servidor original do leilão.
+      entries = entries.map(entry => ({...entry, server:displayServer(entry.server)}));
+    } catch (error) {
+      logger.warn("Telegram /bids: catálogo indisponível", {error:String(error)});
+      await sendTelegramMessage({botToken, chatId, text:"Não foi possível consultar os servidores agora. Tente novamente."});
+      return;
+    }
+  }
+  const messages = buildBidsMessages(entries, offsetMinutes, nowMs);
   for (const text of messages) {
     const result = await sendTelegramMessage({ botToken, chatId, text });
     if (!result.ok) {

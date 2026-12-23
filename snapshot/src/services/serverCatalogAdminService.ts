@@ -47,3 +47,22 @@ export async function initializeCatalogForAdmin(): Promise<void> {
 export async function importLocalServerItemList(serverId: string, items: unknown[]): Promise<void> {
   await httpsCallable(catalogFunctions(), "saveServerItemList")({serverId, expectedRevision:0, items});
 }
+
+/** Até o corte de consumidores e versões, operações de catálogo só em emulador. */
+export function catalogOperationsAvailableInThisBuild(): boolean {
+  return import.meta.env.DEV && useFirebaseEmulators;
+}
+export async function fetchItemListForCatalogMerge(serverId: string): Promise<{revision:number; items:import("../utils/serverMergePreview").PreviewItem[]}> {
+  if (!catalogOperationsAvailableInThisBuild() || !db) throw new Error("Operação disponível somente no ambiente isolado.");
+  if (!/^[a-z0-9_-]{1,100}$/.test(serverId)) throw new Error("Servidor inválido.");
+  const snapshot = await getDocFromServer(doc(db,"serverItemLists",serverId));
+  if (!snapshot.exists()) throw new Error("O servidor escolhido ainda não possui Lista de Itens remota.");
+  const data = snapshot.data();
+  if (data.serverId !== serverId || !Number.isSafeInteger(data.revision) || data.revision < 1) throw new Error("Lista remota inválida.");
+  const {previewItemListImport} = await import("../utils/serverMergePreview");
+  return {revision:data.revision, items:previewItemListImport(serverId,serverId,data.items)};
+}
+export async function executeCatalogCommand(command: Record<string, unknown>): Promise<void> {
+  if (!catalogOperationsAvailableInThisBuild()) throw new Error("Operação disponível somente no ambiente isolado.");
+  await httpsCallable(catalogFunctions(), "manageServerCatalog")(command);
+}

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { fetchServerCatalogForAdmin, importLocalServerItemList, initializeCatalogForAdmin, type ServerCatalogAdminSnapshot } from "../services/serverCatalogAdminService";
 import { previewLocalItemList, readLocalItemListCandidates } from "../utils/serverCatalogLocalImport";
 import type { PreviewItem } from "../utils/serverMergePreview";
+import ServerCatalogOperations from "./ServerCatalogOperations";
 
 /** Preparação do catálogo; o aplicativo ainda usa a lista local existente. */
 export default function ServerCatalogAdmin() {
@@ -50,7 +51,7 @@ export default function ServerCatalogAdmin() {
   return <section className="bg-[var(--th-n-panel)] border border-white/5 rounded-xl p-4 space-y-3">
     <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-bold text-white">Catálogo de servidores</h3><button type="button" onClick={() => { if (!expanded) void load(); setExpanded(!expanded); }} className="text-xs text-sky-300 hover:text-sky-100">{expanded ? "Fechar" : "Consultar"}</button></div>
     {expanded && <div className="space-y-3 text-xs text-slate-300">
-      <p>Preparação: o aplicativo ainda usa a lista atual. Edição, merge e sincronização automática de itens não estão disponíveis nesta etapa.</p>
+      <p>Preparação: o aplicativo ainda usa a lista atual. Edição e merge estão disponíveis somente para testes em emulador; a sincronização automática de itens ainda não está disponível.</p>
       {busy && <p role="status">Consultando ou processando…</p>}
       {error && <p role="alert" className="text-rose-300">{error}</p>}
       {message && <p role="status" className="text-emerald-300">{message}</p>}
@@ -59,6 +60,7 @@ export default function ServerCatalogAdmin() {
         <p>Revisão {data.revision} · Edição {data.writeEnabled ? "habilitada no backend" : "bloqueada"} · Merge {data.mergeEnabled ? "habilitado no backend" : "bloqueado"}</p>
         <ul className="max-h-48 overflow-y-auto divide-y divide-white/5">{data.projection.activeEntries.map(server => <li key={server.id} className="py-1.5 flex justify-between gap-2"><span>{server.name}</span><span className="text-slate-400">{server.pvpType} · transferência {server.transferOpen ? "aberta" : "fechada"}</span></li>)}</ul>
         <p className="text-slate-400">Origens históricas preservadas: {data.projection.entries.length - data.projection.activeEntries.length}.</p>
+        <ServerCatalogOperations data={data} onSaved={async () => { setData(await fetchServerCatalogForAdmin()); }} />
         <div className="border-t border-white/10 pt-3 space-y-2"><label htmlFor="local-server-list" className="block font-bold">Copiar lista local deste dispositivo</label><p>A cópia não substitui uma lista remota existente; não sincroniza o Bazaar nesta etapa.</p>
           <select id="local-server-list" value={selected} onChange={e=>choose(e.target.value)} className="bg-[var(--th-n-elev)] border border-white/15 rounded px-2 py-1 w-full"><option value="">Selecione a lista local</option>{Object.keys(localLists).sort((a,b)=>a.localeCompare(b,"pt-BR")).map(name=><option key={name} value={name}>{name}</option>)}</select>
           {selected && !target && <p className="text-amber-300">Servidor sem correspondência segura; revise antes de importar.</p>}

@@ -1,4 +1,6 @@
 import { getApps, initializeApp } from "firebase-admin/app";
+import { loadTelegramServerDisplay } from "./serverDisplay.js";
+import type { DisplayServerResolver } from "./serverDisplayCore.js";
 import { getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
 import { onSchedule } from "firebase-functions/v2/scheduler";
@@ -229,7 +231,7 @@ async function finalizeTelegramMarker(markerId: string, fields: Record<string, u
 }
 
 /** Canal 2 — envio via Telegram, com claim, retry e tratamento de bloqueio. */
-async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string): Promise<number> {
+async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string, displayServer: DisplayServerResolver): Promise<number> {
   let sent = 0;
   for (const plan of plans) {
     const nowMs = Date.now();
@@ -246,7 +248,8 @@ async function commitTelegramPlans(plans: EndingTelegramPlan[], botToken: string
       name: plan.name,
       level: plan.level,
       vocation: plan.vocation,
-      server: plan.server,
+      // Exibição atual, sem modificar o servidor usado na cotação anterior.
+      server: displayServer(plan.server),
       notifyMinutes: plan.notifyMinutes,
       endTimeLabel: plan.endTimeLabel,
       auctionUrl: plan.auctionUrl,
@@ -629,7 +632,15 @@ export const bazaarEndingWatch = onSchedule(
         // independência entre canais inclui a própria configuração.
         logger.warn("Bazaar watch: TELEGRAM_BOT_TOKEN vazio — envios de Telegram pulados");
       } else {
-        sentTelegram = await commitTelegramPlans(telegramPlans, botToken);
+        if (telegramPlans.length > 0) {
+          let displayServer: DisplayServerResolver | null = null;
+          try { displayServer = await loadTelegramServerDisplay(firestore); }
+          catch (error) {
+            // Não marcar como enviado nem impedir contagem final.
+            logger.warn("Bazaar watch: catálogo indisponível; Telegram será tentado novamente", {error:String(error)});
+          }
+          if (displayServer) sentTelegram = await commitTelegramPlans(telegramPlans, botToken, displayServer);
+        }
         // Contagens por último: elas DORMEM até T−35s e não podem atrasar
         // os alertas normais do tick.
         if (countdownPlans.length > 0) {

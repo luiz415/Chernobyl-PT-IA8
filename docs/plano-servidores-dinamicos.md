@@ -29,3 +29,11 @@ Foi implementada a Function preparatória `manageServerCatalog` para criar, edit
 ## Progresso — inicialização e cópia assistida
 
 O código agora contém inicializador transacional do catálogo legado e uma seção preparatória no BossAdminPanel que consulta/inicializa e permite copiar explicitamente uma lista local para um servidor. A cópia é sempre revisão zero e não substitui uma lista remota já existente. Persistem as etapas de leitura/escrita remota do Bazaar, gestão/merge na interface, resolução reativa em todos os consumidores, Telegram e testes com emuladores reais. A inicialização mantém as duas travas desligadas; não houve deploy ou migração.
+
+## Progresso — interface e exibição no Telegram
+
+A seção preparatória tem formulários de cadastro, edição/renomeação e merge, com seleção explícita de PVP, transferência, origens, lista remota e confirmação. O merge consulta a lista e sua revisão antes de enviar o comando; o backend verifica a revisão novamente na transação. Nesta etapa, **a execução da interface é restrita ao modo de desenvolvimento com emuladores**, e ainda depende das travas backend `writeEnabled`/`mergeEnabled`; inicialização não abre essas travas. Não há mecanismo de ativação em produção nesta entrega.
+
+O Telegram possui preparação para resolver **somente o rótulo exibido** no `/bids` e nos avisos de encerramento. O ID do leilão e a consulta de RC continuam usando a referência original. O caminho dinâmico está desligado por padrão e exige `SERVER_CATALOG_TELEGRAM_ENABLED=true` no ambiente do backend e `telegramDisplayEnabled=true` nos metadados protegidos; sem a primeira trava não há leitura adicional. Não ativar antes do corte de todos os clientes e validação das referências históricas. Outras interações do Telegram ainda não estão integradas.
+
+Os testes desta etapa usam mocks e testes puros; não são testes de emulador, interface visual ou dispositivos reais. Java, Firebase CLI e emuladores não estavam disponíveis neste ambiente. Permanecem pendentes a resolução dinâmica nos consumidores web/Electron, fontes de preços por servidor e sincronização efetiva das listas, compatibilidade de versões antigas e testes reais em emulador antes de qualquer ativação.
