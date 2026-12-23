@@ -52,6 +52,16 @@ service cloud.firestore {
     match /settings/{doc} {
       allow read, write: if isAuth();
     }
+    // Catálogo e listas futuras: somente backend validado pode gravar.
+    // Não estão conectados aos clientes nesta entrega.
+    match /serverCatalog/{serverId} {
+      allow read: if isApproved();
+      allow write: if false;
+    }
+    match /serverItemLists/{serverId} {
+      allow read: if isApproved();
+      allow write: if false;
+    }
     match /appSettings/{doc} {
       allow read: if isAuth() && isApproved();
       allow create, update, delete: if isBoss();

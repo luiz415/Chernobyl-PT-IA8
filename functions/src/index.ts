@@ -74,3 +74,5 @@ export { customNotify } from "./customNotify.js";
 // TELEGRAM_WEBHOOK_SECRET (Secret Manager — nunca no código).
 export { bazaarEndingWatch } from "./bazaarEndingWatch.js";
 export { telegramWebhook } from "./telegramBot.js";
+// Infraestrutura preparatória; requer catálogo futuro e deploy autorizado.
+export { saveServerItemList } from "./serverItemList.js";

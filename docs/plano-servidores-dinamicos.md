@@ -1,0 +1,19 @@
+# Plano de implementação — servidores dinâmicos
+
+## Objetivo e regras aprovadas
+
+O cadastro de personagem não será reescrito em massa. Leituras operacionais resolvem o nome original para o sucessor atual, enquanto históricos financeiros, dados de leilões e snapshots conservam a identidade da época. O merge cria ID novo; exige PvP e transferência; a cotação RC nasce sem compra/venda; o Boss escolhe explicitamente a Lista de Itens de origem para cópia independente. Não usar nome do personagem para associar leilões.
+
+## Etapas e critérios de conclusão
+
+1. **Identidade:** catálogo versionado com IDs permanentes, metadados, nomes/aliases reservados e sucessores. Validar colisões, cadeias, ciclos e nomes legados ambíguos. Expor resolução histórica e operacional distintas; não tratar Infernum 1/2/3 como destino conhecido. Inicialização idempotente, sem substituir catálogo existente.
+2. **Catálogo e administração:** operação autenticada no backend verifica Boss aprovado no próprio banco, valida todas as entradas e executa create/rename/merge com revisão concorrente e evento de auditoria. As rules negam gravação direta. O merge só publica após copiar a lista escolhida numa transação/protocolo retomável, sem copiar cotações. Interface BossAdminPanel deve prever revisão/confirmar e erros de conflito.
+3. **Lista por servidor:** armazenar por ID imutável e revisão, com validação de conteúdo, limite de tamanho e atualização condicional; somente backend autenticado Boss grava. Listener compartilhado reflete atualizações; não misturar interesses pessoais ou totais dos leilões. Importar o snapshot local somente após o Boss selecionar explicitamente dispositivo/origem e confirmar; não sobrescrever lista remota existente automaticamente. O preço base importado é distinto de venda personalizada e de cotação RC.
+4. **Leituras no app:** substituir usos de conjuntos e arrays estáticos feitos na inicialização por seletores reativos. Identidade operacional em cadastros, filtros, PTs e seletores; identidade histórica em gráficos RC, compras, snapshots e listas históricas. Atualizar cálculos/rankings e UI de consulta histórica; não mapear valores de origens para o novo ID por alias.
+5. **Backend e integrações:** Telegram, watchers, ranking e Electron devem consumir resolução compatível, incluindo caches, processos em separado e consultas oficiais do Bazaar. Não associar pelo nome do personagem e manter ID de leilão. A forma de receber o catálogo no formulário público precisa de regras explícitas próprias.
+6. **Compatibilidade e corte:** clientes antigos seguem usando listas fixas e podem sobrescrever listas locais/dados de personagem. Preparar bloqueio de versões incompatíveis no backend e atualização coordenada de web/Electron/funções antes de publicar merges. Modo offline e cache desatualizado não devem permitir gravações administrativas perigosas. Nenhuma migração real ou deploy sem autorização separada.
+7. **Testes:** testes puros de resolução/históricos, listas e conflitos; emuladores de Auth/Firestore/Functions para regras, acesso Boss, concorrência, transações, interrupção e retomada; simulações multiusuário e clientes antigos; testes reais web/Electron/Telegram quando disponíveis. Comparar contagens e snapshots de origem, garantindo que históricos e cotações não mudam.
+
+## Estado nesta entrega
+
+**Parcial:** foi criada uma base backend para listas por servidor com validação, permissão Boss, transação de revisão e regras locais que negam escrita direta. Ela exige um futuro catálogo `serverCatalog/{id}` contendo `id`, `active` e `successorId`, e não possui cliente conectado. Não há interface de administração, importação, merge, publicação de catálogo nem resolução dinâmica integrada; listas locais atuais permanecem a fonte da aplicação. Testes são simulados, não há deploy. Não ativar merge em produção antes de concluir as demais etapas e validar o corte.
