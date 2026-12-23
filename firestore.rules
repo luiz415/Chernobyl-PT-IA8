@@ -62,6 +62,17 @@ service cloud.firestore {
       allow read: if isApproved();
       allow write: if false;
     }
+    match /serverCatalogMetadata/{doc} {
+      allow read: if isApproved();
+      allow write: if false;
+    }
+    match /serverCatalogNames/{nameId} {
+      allow read, write: if false;
+    }
+    match /serverCatalogEvents/{eventId} {
+      allow read: if isBoss() && isApproved();
+      allow write: if false;
+    }
     match /appSettings/{doc} {
       allow read: if isAuth() && isApproved();
       allow create, update, delete: if isBoss();

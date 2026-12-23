@@ -76,3 +76,6 @@ export { bazaarEndingWatch } from "./bazaarEndingWatch.js";
 export { telegramWebhook } from "./telegramBot.js";
 // Infraestrutura preparatória; requer catálogo futuro e deploy autorizado.
 export { saveServerItemList } from "./serverItemList.js";
+
+// Operações com travas de ativação para compatibilidade de clientes.
+export { manageServerCatalog } from "./serverCatalog.js";

@@ -1,0 +1,43 @@
+const assert=require('node:assert/strict'),ts=require('typescript'),fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
+function load(file,mocks={}) {const filename=path.resolve(file),m=new Module(filename,module),orig=m.require.bind(m);m.require=name=>name in mocks?mocks[name]:orig(name);m._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,filename);return m.exports;}
+const core=load('functions/src/serverCatalogCore.ts'), items=load('functions/src/serverItemListCore.ts');
+const server=(id,name)=>({id,name,pvpType:'Open PVP',transferOpen:true});
+assert.throws(()=>core.parseCatalogCommand({kind:'create',operationId:'x',expectedRevision:0,target:server('s','／')}));
+assert.throws(()=>core.parseCatalogCommand({kind:'merge',operationId:'x',expectedRevision:0,target:server('z','Z'),sourceIds:['s','s'],itemSourceId:'s',itemSourceRevision:1}));
+assert.throws(()=>core.parseCatalogCommand({kind:'create',operationId:'x',expectedRevision:0,target:{...server('s','A'),pvpType:'wrong'}}));
+class HttpsError extends Error {constructor(code,message){super(message);this.code=code;}}
+const docs=new Map([['users/boss',{role:'Boss',status:'aprovado'}],['users/no',{role:'Normal',status:'aprovado'}],['users/blocked',{role:'Boss',status:'recusado'}],['serverCatalogMetadata/current',{revision:0,writeEnabled:false,mergeEnabled:false}],['appSettings/global',{serverCoinRates:{one:1,two:2},serverCoinBuyRates:{one:3,two:4}}]]);
+let chain=Promise.resolve();
+const db={doc:path=>({path}),runTransaction:fn=>{const job=chain.then(async()=>{const writes=[];let written=false;const tx={get:async ref=>{if(written)throw Error('read after write');const v=docs.get(ref.path);return {exists:v!==undefined,get:k=>v?.[k],data:()=>v};},update:(r,v)=>{written=true;writes.push(['update',r.path,v]);},create:(r,v)=>{written=true;writes.push(['create',r.path,v]);},set:(r,v)=>{written=true;writes.push(['set',r.path,v]);}};const result=await fn(tx);for(const [op,key,val] of writes){if(op==='create'&&docs.has(key))throw Error('already exists');if(op==='update'&&!docs.has(key))throw Error('missing');}for(const [op,key,val] of writes)docs.set(key,op==='update'?{...docs.get(key),...val}:val);return result;});chain=job.catch(()=>{});return job;}};
+const service=load('functions/src/serverCatalog.ts',{'firebase-admin/app':{getApps:()=>[{}],initializeApp:()=>{}},'firebase-admin/firestore':{FieldValue:{serverTimestamp:()=> 'SERVER_TIME'},getFirestore:()=>db},'firebase-functions/v2/https':{HttpsError,onCall:fn=>fn},'./serverCatalogCore.js':core,'./serverItemListCore.js':items});
+const call=(uid,data)=>service.manageServerCatalog({auth:uid?{uid}:null,data});
+const cmd=(kind,rev,target,operationId)=>({kind,expectedRevision:rev,target,operationId});
+(async()=>{
+ const a=cmd('create',0,server('s1','Um'),'op1');
+ await assert.rejects(call(null,a),e=>e.code==='unauthenticated');
+ for(const uid of ['no','blocked']) await assert.rejects(call(uid,a),e=>e.code==='permission-denied');
+ await assert.rejects(call('boss',a),e=>e.code==='failed-precondition');
+ docs.get('serverCatalogMetadata/current').writeEnabled=true;
+ docs.set('serverItemLists/orphan',{serverId:'orphan',revision:1,items:[]});
+ await assert.rejects(call('boss',cmd('create',0,server('orphan','Órfão'),'op_orphan')),e=>e.code==='already-exists');
+ assert.equal(docs.has('serverCatalog/orphan'),false);
+ assert.deepEqual(await call('boss',a),{revision:1,serverId:'s1'});
+ await assert.rejects(call('boss',cmd('create',1,server('s2',' UM '),'op2')),e=>e.code==='already-exists');
+ const pair=await Promise.allSettled([call('boss',cmd('create',1,server('s2','Dois'),'op2')),call('boss',cmd('create',1,server('s4','Quatro'),'op4'))]);
+ assert.equal(pair.filter(x=>x.status==='fulfilled').length,1);assert.equal(pair.filter(x=>x.status==='rejected')[0].reason.code,'aborted');
+ assert.deepEqual(await call('boss',cmd('edit',2,server('s1','Primeiro'),'op3')),{revision:3,serverId:'s1'});
+ assert.deepEqual(docs.get('serverCatalog/s1').aliases,['Um']);assert.equal(docs.get('serverCatalogNames/'+core.catalogNameId('Um')).serverId,'s1');
+ docs.set('serverItemLists/s1',{serverId:'s1',revision:4,items:[{id:'wi_1',name:'Item',valueKk:5}]});
+ const merge={...cmd('merge',3,server('s3','Novo'),'op5'),sourceIds:['s1','s2'],itemSourceId:'s1',itemSourceRevision:4};
+ await assert.rejects(call('boss',merge),e=>e.code==='failed-precondition');
+ docs.get('serverCatalogMetadata/current').mergeEnabled=true;
+ const before=structuredClone([...docs]);
+ await assert.rejects(call('boss',{...merge,itemSourceRevision:3}),e=>e.code==='aborted');assert.deepEqual([...docs],before);
+ assert.deepEqual(await call('boss',merge),{revision:4,serverId:'s3'});
+ assert.equal(docs.get('serverCatalog/s1').successorId,'s3');assert.equal(docs.get('serverCatalog/s2').active,false);
+ assert.deepEqual(docs.get('serverItemLists/s3').items,[{id:'wi_1',name:'Item',valueKk:5}]);assert.equal(docs.get('serverItemLists/s1').revision,4);
+ assert.deepEqual(docs.get('appSettings/global'),{serverCoinRates:{one:1,two:2},serverCoinBuyRates:{one:3,two:4}});
+ assert.equal(docs.get('serverCatalogEvents/op5').actorUid,'boss');
+ await assert.rejects(call('boss',{...merge,expectedRevision:4}),e=>e.code==='already-exists');
+ console.log('Catálogo backend simulado: travas, autorização, colisões, concorrência, auditoria e merge atômico OK');
+})().catch(e=>{console.error(e);process.exitCode=1});
