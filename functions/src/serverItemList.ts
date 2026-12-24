@@ -17,8 +17,11 @@ export const saveServerItemList = onCall(async request => {
     const userRef = db.doc(`users/${uid}`);
     const serverRef = db.doc(`serverCatalog/${edit.serverId}`);
     const listRef = db.doc(`serverItemLists/${edit.serverId}`);
-    const [user, server, list] = await Promise.all([tx.get(userRef), tx.get(serverRef), tx.get(listRef)]);
+    const metaRef = db.doc("serverCatalogMetadata/current");
+    const [user, server, list, meta] = await Promise.all([tx.get(userRef), tx.get(serverRef), tx.get(listRef), tx.get(metaRef)]);
     if (!user.exists || user.get("role") !== "Boss" || user.get("status") !== "aprovado") throw new HttpsError("permission-denied", "Apenas Boss aprovado pode editar.");
+    // A leitura na mesma transação impede que uma trava concorrente seja ignorada.
+    if (!meta.exists || meta.get("characterWriteFreeze") !== false) throw new HttpsError("failed-precondition", "Listas indisponíveis durante a manutenção de servidores.");
     // Falha fechada até existir um catálogo administrado e validado.
     if (!server.exists || server.get("id") !== edit.serverId || server.get("successorId") !== null || server.get("active") !== true) throw new HttpsError("failed-precondition", "Servidor ativo não encontrado.");
     if (list.exists && list.get("serverId") !== edit.serverId) throw new HttpsError("failed-precondition", "Lista remota inconsistente.");
@@ -41,10 +44,12 @@ export const saveServerItemLists = onCall(async request => {
     const userRef = db.doc(`users/${uid}`);
     const serverRefs = edits.map(edit => db.doc(`serverCatalog/${edit.serverId}`));
     const listRefs = edits.map(edit => db.doc(`serverItemLists/${edit.serverId}`));
-    const [user, servers, lists] = await Promise.all([
-      tx.get(userRef), Promise.all(serverRefs.map(ref => tx.get(ref))), Promise.all(listRefs.map(ref => tx.get(ref))),
+    const metaRef = db.doc("serverCatalogMetadata/current");
+    const [user, servers, lists, meta] = await Promise.all([
+      tx.get(userRef), Promise.all(serverRefs.map(ref => tx.get(ref))), Promise.all(listRefs.map(ref => tx.get(ref))), tx.get(metaRef),
     ]);
     if (!user.exists || user.get("role") !== "Boss" || user.get("status") !== "aprovado") throw new HttpsError("permission-denied", "Apenas Boss aprovado pode editar.");
+    if (!meta.exists || meta.get("characterWriteFreeze") !== false) throw new HttpsError("failed-precondition", "Listas indisponíveis durante a manutenção de servidores.");
     const revisions = edits.map((edit, index) => {
       const server = servers[index], list = lists[index];
       if (!server.exists || server.get("id") !== edit.serverId || server.get("successorId") !== null || server.get("active") !== true) throw new HttpsError("failed-precondition", "Servidor ativo não encontrado.");
