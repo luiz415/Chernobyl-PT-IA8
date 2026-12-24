@@ -7,6 +7,19 @@ import { parseServerListEdit } from "./serverItemListCore.js";
 function demoOnly(): void {
   if (process.env.FUNCTIONS_EMULATOR !== "true" || !/^(localhost|127\.0\.0\.1):\d{1,5}$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? "") || !/^demo-[a-z0-9-]+$/.test(process.env.GCLOUD_PROJECT ?? "")) throw new Error("Operação disponível somente em emulador local com projeto demo.");
 }
+// Mapas do Firestore não preservam necessariamente a ordem de propriedades.
+// Parseia novamente o comando armazenado e compara apenas campos tipados.
+function sameMergeCommand(value: unknown, command: ReturnType<typeof parseCatalogCommand>): boolean {
+  try {
+    const stored = parseCatalogCommand(value);
+    if (stored.kind !== "merge" || command.kind !== "merge") return false;
+    return stored.operationId === command.operationId && stored.expectedRevision === command.expectedRevision
+      && stored.target.id === command.target.id && stored.target.name === command.target.name
+      && stored.target.pvpType === command.target.pvpType && stored.target.transferOpen === command.target.transferOpen
+      && stored.itemSourceId === command.itemSourceId && stored.itemSourceRevision === command.itemSourceRevision
+      && stored.sourceIds.length === command.sourceIds.length && stored.sourceIds.every((id,index) => id === command.sourceIds[index]);
+  } catch { return false; }
+}
 /** O ator é argumento interno; um futuro endpoint deverá validar request.auth. */
 export async function beginCharacterMergeTest(db:Firestore, actorUid:string, raw:unknown):Promise<"started"|"already-started"> {
   demoOnly();
@@ -22,7 +35,7 @@ export async function beginCharacterMergeTest(db:Firestore, actorUid:string, raw
     ]);
     if (!actor.exists || actor.get("role")!=="Boss" || actor.get("status")!=="aprovado") throw new Error("Apenas Boss aprovado.");
     if (job.exists) {
-      if (job.get("actorUid")!==actorUid || JSON.stringify(job.get("command"))!==JSON.stringify(command) || !meta.exists || meta.get("characterWriteFreeze")!==true || meta.get("characterWriteFreezeJobId")!==command.operationId) throw new Error("Operação ou trava inconsistente.");
+      if (job.get("actorUid")!==actorUid || !sameMergeCommand(job.get("command"),command) || !meta.exists || meta.get("characterWriteFreeze")!==true || meta.get("characterWriteFreezeJobId")!==command.operationId) throw new Error("Operação ou trava inconsistente.");
       return "already-started";
     }
     if (!meta.exists || meta.get("writeEnabled")!==true || meta.get("mergeEnabled")!==true || meta.get("characterWriteFreeze")!==false || meta.get("revision")!==command.expectedRevision) throw new Error("Catálogo indisponível ou em manutenção.");
