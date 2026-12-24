@@ -49,6 +49,13 @@ service cloud.firestore {
     function isApprovedUser() {
       return isApproved();
     }
+    // Trava de manutenção limitada aos dois arrays de personagens. Não é
+    // controle de versão geral: não cobre PTs, finanças ou Admin SDK.
+    // O documento é protegido contra escrita direta em serverCatalogMetadata.
+    function characterWritesOpen() {
+      return !exists(/databases/$(database)/documents/serverCatalogMetadata/current)
+        || get(/databases/$(database)/documents/serverCatalogMetadata/current).data.get('characterWriteFreeze', false) == false;
+    }
     match /settings/{doc} {
       allow read, write: if isAuth();
     }
@@ -239,13 +246,16 @@ service cloud.firestore {
       allow read: if isAuth() && isApproved();
       allow create, update, delete: if isAuth()
         && isApproved()
+        && characterWritesOpen()
         && request.auth.uid == charId;
       allow update: if isAuth()
         && isApproved()
+        && characterWritesOpen()
         && request.auth.uid != charId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['probableMarkers', 'partyProfit']);
       allow create: if isAuth()
         && isApproved()
+        && characterWritesOpen()
         && request.auth.uid != charId
         && request.resource.data.keys().hasOnly(['probableMarkers', 'partyProfit']);
     }
@@ -598,7 +608,8 @@ service cloud.firestore {
       allow delete: if isBoss();
     }
     match /userCharacters/{userId} {
-      allow read, write: if isAuth() && isApproved() && request.auth.uid == userId;
+      allow read: if isAuth() && isApproved() && request.auth.uid == userId;
+      allow write: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == userId;
     }
     function isActiveVip() {
       return isAuth()

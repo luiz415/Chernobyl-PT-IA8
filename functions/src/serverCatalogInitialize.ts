@@ -29,7 +29,7 @@ export const initializeServerCatalog = onCall(async request => {
     for (const server of seed.servers) tx.create(db.doc(`serverCatalog/${server.id}`), {...server, createdAt:now, updatedAt:now});
     for (const name of seed.names) tx.create(db.doc(`serverCatalogNames/${name.id}`), {nameKey:name.nameKey, serverId:name.serverId, ...(name.reserved ? {reserved:true} : {})});
     // A preparação nunca permite gestão ou merges automaticamente.
-    tx.create(metaRef, {revision:1, seedVersion:1, writeEnabled:false, mergeEnabled:false, createdAt:now, updatedAt:now});
+    tx.create(metaRef, {revision:1, seedVersion:1, writeEnabled:false, mergeEnabled:false, characterWriteFreeze:false, createdAt:now, updatedAt:now});
     tx.create(eventRef, {kind:"bootstrap", actorUid:uid, revision:1, seedVersion:1, at:now});
     return {revision:1, servers:seed.servers.length, names:seed.names.length};
   });

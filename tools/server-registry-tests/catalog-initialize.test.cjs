@@ -24,7 +24,7 @@ const call=(uid,confirm)=>service.initializeServerCatalog({auth:uid?{uid}:null,d
  docs.set('serverItemLists/orphan',{revision:1});const old=structuredClone([...docs]);
  await assert.rejects(call('boss',true),e=>e.code==='failed-precondition');assert.deepEqual([...docs],old);docs.delete('serverItemLists/orphan');
  const result=await call('boss',true);assert.equal(result.servers,initial.servers.length);assert.equal(result.names,initial.names.length);
- const metadata=docs.get('serverCatalogMetadata/current');assert.equal(metadata.writeEnabled,false);assert.equal(metadata.mergeEnabled,false);assert.equal(metadata.revision,1);
+ const metadata=docs.get('serverCatalogMetadata/current');assert.equal(metadata.writeEnabled,false);assert.equal(metadata.mergeEnabled,false);assert.equal(metadata.characterWriteFreeze,false);assert.equal(metadata.revision,1);
  assert.equal(docs.get('serverCatalogEvents/bootstrap_v1').actorUid,'boss');
  const after=structuredClone([...docs]);await assert.rejects(call('boss',true),e=>e.code==='failed-precondition');assert.deepEqual([...docs],after);
  console.log('Inicialização simulada: equivalência com lista atual, aliases, origens, reservas, autorização e travas OK');
