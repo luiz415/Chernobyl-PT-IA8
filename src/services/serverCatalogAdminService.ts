@@ -66,3 +66,10 @@ export async function executeCatalogCommand(command: Record<string, unknown>): P
   if (!catalogOperationsAvailableInThisBuild()) throw new Error("Operação disponível somente no ambiente isolado.");
   await httpsCallable(catalogFunctions(), "manageServerCatalog")(command);
 }
+
+/** Lote de teste restrito ao emulador até o corte de compatibilidade. */
+export async function saveRemoteItemListBatch(edits: import("../utils/remoteServerListsCore").ServerListEdit[]): Promise<void> {
+  if (!catalogOperationsAvailableInThisBuild()) throw new Error("Sincronização de listas disponível somente no ambiente isolado.");
+  if (!edits.length) return;
+  await httpsCallable(catalogFunctions(), "saveServerItemLists")({edits});
+}

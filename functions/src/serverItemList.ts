@@ -1,7 +1,7 @@
 import { getApps, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
-import { nextServerListRevision, parseServerListEdit } from "./serverItemListCore.js";
+import { nextServerListRevision, parseServerListEdit, parseServerListBatch } from "./serverItemListCore.js";
 
 if (!getApps().length) initializeApp();
 const db = getFirestore();
@@ -21,10 +21,42 @@ export const saveServerItemList = onCall(async request => {
     if (!user.exists || user.get("role") !== "Boss" || user.get("status") !== "aprovado") throw new HttpsError("permission-denied", "Apenas Boss aprovado pode editar.");
     // Falha fechada até existir um catálogo administrado e validado.
     if (!server.exists || server.get("id") !== edit.serverId || server.get("successorId") !== null || server.get("active") !== true) throw new HttpsError("failed-precondition", "Servidor ativo não encontrado.");
+    if (list.exists && list.get("serverId") !== edit.serverId) throw new HttpsError("failed-precondition", "Lista remota inconsistente.");
     let revision;
     try { revision = nextServerListRevision(list.exists ? list.data() : undefined, edit.expectedRevision); }
     catch { throw new HttpsError("aborted", "A lista foi alterada. Atualize antes de salvar."); }
-    tx.set(listRef, {serverId:edit.serverId, revision, items:edit.items, updatedBy:uid, updatedAt:FieldValue.serverTimestamp()});
+    tx.set(listRef, {serverId:edit.serverId, revision, items:edit.items, updatedBy:uid, updatedAt:FieldValue.serverTimestamp()}, {merge:true});
     return {revision};
+  });
+});
+
+/** Lote atômico: falha de uma revisão não grava nenhuma das listas. */
+export const saveServerItemLists = onCall(async request => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "Autenticação necessária.");
+  let edits;
+  try { edits = parseServerListBatch(request.data); }
+  catch { throw new HttpsError("invalid-argument", "Lote de listas inválido."); }
+  return db.runTransaction(async tx => {
+    const userRef = db.doc(`users/${uid}`);
+    const serverRefs = edits.map(edit => db.doc(`serverCatalog/${edit.serverId}`));
+    const listRefs = edits.map(edit => db.doc(`serverItemLists/${edit.serverId}`));
+    const [user, servers, lists] = await Promise.all([
+      tx.get(userRef), Promise.all(serverRefs.map(ref => tx.get(ref))), Promise.all(listRefs.map(ref => tx.get(ref))),
+    ]);
+    if (!user.exists || user.get("role") !== "Boss" || user.get("status") !== "aprovado") throw new HttpsError("permission-denied", "Apenas Boss aprovado pode editar.");
+    const revisions = edits.map((edit, index) => {
+      const server = servers[index], list = lists[index];
+      if (!server.exists || server.get("id") !== edit.serverId || server.get("successorId") !== null || server.get("active") !== true) throw new HttpsError("failed-precondition", "Servidor ativo não encontrado.");
+      if (list.exists && list.get("serverId") !== edit.serverId) throw new HttpsError("failed-precondition", "Lista remota inconsistente.");
+      try { return nextServerListRevision(list.exists ? list.data() : undefined, edit.expectedRevision); }
+      catch { throw new HttpsError("aborted", "Uma lista foi alterada. Atualize antes de salvar."); }
+    });
+    const now = FieldValue.serverTimestamp();
+    for (let index = 0; index < edits.length; index++) {
+      const edit = edits[index];
+      tx.set(listRefs[index], {serverId:edit.serverId, revision:revisions[index], items:edit.items, updatedBy:uid, updatedAt:now}, {merge:true});
+    }
+    return {revisions:Object.fromEntries(edits.map((edit,index) => [edit.serverId,revisions[index]]))};
   });
 });

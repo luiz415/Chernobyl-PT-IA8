@@ -1,0 +1,18 @@
+const assert=require('node:assert/strict'),ts=require('typescript'),fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
+const filename=path.resolve('src/utils/remoteServerListsCore.ts'),m=new Module(filename,module);m._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,filename);
+const prep=m.exports.prepareServerListBatch, item=(id,valueKk)=>({id,name:id,valueKk}), list=(serverId,revision,items)=>({serverId,revision,items});
+const a=[item('x',1)],b=[item('x',2)],c=[item('x',3)];
+assert.throws(()=>prep({}, {}, {a:b},false,['a']));
+assert.deepEqual(prep({}, {}, {a:b},true).requiresImportConfirmation,['a']);
+assert.equal(prep({}, {}, {a:b},true,['a']).edits[0].expectedRevision,0);
+assert.deepEqual(prep({a:list('a',1,a)}, {a:list('a',1,a)}, {a:b},true).edits,[{serverId:'a',expectedRevision:1,items:b}]);
+assert.deepEqual(prep({a:list('a',1,a)}, {a:list('a',2,c)}, {a:b},true).conflicts,['a']);
+assert.deepEqual(prep({a:list('a',1,a)}, {a:list('a',1,c)}, {a:b},true).conflicts,['a']);
+assert.equal(prep({a:list('a',1,a)}, {a:list('a',2,b)}, {a:b},true).edits.length,0);
+const res=prep({a:list('a',1,a),b:list('b',1,a)},{a:list('a',2,c),b:list('b',1,a)},{a:b,b:b},true);assert.deepEqual(res.conflicts,['a']);assert.deepEqual(res.edits,[]);
+assert.throws(()=>prep({a:list('wrong',1,a)},{a:list('a',1,a)},{a:b},true));
+console.log('Reconciliação de listas: atualização, conflito, importação explícita e lote completo OK');
+const parse=m.exports.parseRemoteServerList;
+assert.deepEqual(parse('a',{serverId:'a',revision:2,items:a}),{serverId:'a',revision:2,items:a});
+for(const raw of [{serverId:'b',revision:1,items:a},{serverId:'a',revision:0,items:a},{serverId:'a',revision:1,items:[{id:'x',name:'N',valueKk:NaN}]},{serverId:'a',revision:1,items:[{id:'x',name:'Anél',valueKk:1},{id:'y',name:'anel',valueKk:2}]}])assert.throws(()=>parse('a',raw));
+console.log('Leitura remota: servidor, revisão e conteúdo validados integralmente OK');

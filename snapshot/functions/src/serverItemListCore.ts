@@ -38,3 +38,14 @@ export function nextServerListRevision(existing: unknown, expectedRevision: numb
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= 0 || revision !== expectedRevision || revision >= Number.MAX_SAFE_INTEGER) throw new Error("Conflito de revisão.");
   return revision + 1;
 }
+
+/** Um lote deve ser validado por completo antes de iniciar a transação. */
+export function parseServerListBatch(raw: unknown): ServerListEdit[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Lote inválido.");
+  const edits = (raw as Record<string, unknown>).edits;
+  if (!Array.isArray(edits) || edits.length < 1 || edits.length > 100) throw new Error("Quantidade de listas inválida.");
+  const parsed = edits.map(parseServerListEdit);
+  if (new Set(parsed.map(edit => edit.serverId)).size !== parsed.length) throw new Error("Servidor duplicado no lote.");
+  if (Buffer.byteLength(JSON.stringify(parsed), "utf8") > 6_000_000) throw new Error("Lote excede o limite de segurança.");
+  return parsed;
+}
