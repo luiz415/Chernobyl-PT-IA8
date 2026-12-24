@@ -7,6 +7,10 @@ import { parseServerListEdit } from "./serverItemListCore.js";
 if (!getApps().length) initializeApp();
 const db = getFirestore();
 
+function assertMergeMigrationReady(kind: string): void {
+  if (kind === "merge") throw new HttpsError("failed-precondition", "Merge indisponível: migração segura de personagens e corte de clientes ainda não estão prontos.");
+}
+
 /**
  * Infraestrutura não ativada: catálogo precisa ser semeado/validado antes de
  * writeEnabled; mergeEnabled é uma trava independente para o corte de clientes.
@@ -26,6 +30,9 @@ export const manageServerCatalog = onCall(async request => {
     const [actor, meta, target, name, event] = await Promise.all([tx.get(actorRef),tx.get(metaRef),tx.get(targetRef),tx.get(nameRef),tx.get(eventRef)]);
     if (!actor.exists || actor.get("role") !== "Boss" || actor.get("status") !== "aprovado") throw new HttpsError("permission-denied", "Apenas Boss aprovado pode administrar servidores.");
     if (!meta.exists || meta.get("writeEnabled") !== true || (command.kind === "merge" && meta.get("mergeEnabled") !== true)) throw new HttpsError("failed-precondition", "Administração de servidores ainda não está ativada.");
+    // Mesmo com flags abertas, a publicação direta não migra personagens nem
+    // protege contra clientes antigos. Bloquear até existir protocolo completo.
+    assertMergeMigrationReady(command.kind);
     const currentRevision: unknown = meta.get("revision");
     if (typeof currentRevision !== "number" || !Number.isSafeInteger(currentRevision) || currentRevision < 0 || currentRevision >= Number.MAX_SAFE_INTEGER || currentRevision !== command.expectedRevision) throw new HttpsError("aborted", "Catálogo alterado. Atualize e tente novamente.");
     if (event.exists) throw new HttpsError("already-exists", "Operação já registrada. Atualize o catálogo.");

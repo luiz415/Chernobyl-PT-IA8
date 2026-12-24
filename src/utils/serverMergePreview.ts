@@ -1,6 +1,6 @@
 // Prévia isolada, sem I/O. NÃO executa nem autoriza migrações reais.
 // Um futuro executor deve validar versões e gravar recibos atomicamente.
-import { registryNameKey, resolveRegistryName, type ServerRegistry } from "./serverRegistryCore";
+import { assertRegistryIdentityIntegrity, registryNameKey, resolveRegistryName, type ServerRegistry } from "./serverRegistryCore";
 
 export interface CharacterMigrationReceipt {
   characterId: string;
@@ -26,6 +26,7 @@ export interface CharacterMigrationPreview<T> {
  * real deve persistir os recibos de origem em operação transacional separada.
  */
 export function previewCharacterMerge<T>(registryBefore: ServerRegistry, sourceIds: string[], target: {id:string; name:string}, characters: T[]): CharacterMigrationPreview<T> {
+  assertRegistryIdentityIntegrity(registryBefore);
   const sources = new Set(sourceIds);
   if (sources.size < 2 || sources.size !== sourceIds.length) throw new Error("Origens inválidas.");
   if (!target.id || !target.name.trim() || registryBefore.servers.some(server => server.id === target.id) || resolveRegistryName(registryBefore, target.name)) throw new Error("Destino inválido.");

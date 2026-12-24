@@ -32,12 +32,9 @@ const cmd=(kind,rev,target,operationId)=>({kind,expectedRevision:rev,target,oper
  await assert.rejects(call('boss',merge),e=>e.code==='failed-precondition');
  docs.get('serverCatalogMetadata/current').mergeEnabled=true;
  const before=structuredClone([...docs]);
- await assert.rejects(call('boss',{...merge,itemSourceRevision:3}),e=>e.code==='aborted');assert.deepEqual([...docs],before);
- assert.deepEqual(await call('boss',merge),{revision:4,serverId:'s3'});
- assert.equal(docs.get('serverCatalog/s1').successorId,'s3');assert.equal(docs.get('serverCatalog/s2').active,false);
- assert.deepEqual(docs.get('serverItemLists/s3').items,[{id:'wi_1',name:'Item',valueKk:5}]);assert.equal(docs.get('serverItemLists/s1').revision,4);
+ await assert.rejects(call('boss',{...merge,itemSourceRevision:3}),e=>e.code==='failed-precondition');
+ await assert.rejects(call('boss',merge),e=>e.code==='failed-precondition');
+ assert.deepEqual([...docs],before);
  assert.deepEqual(docs.get('appSettings/global'),{serverCoinRates:{one:1,two:2},serverCoinBuyRates:{one:3,two:4}});
- assert.equal(docs.get('serverCatalogEvents/op5').actorUid,'boss');
- await assert.rejects(call('boss',{...merge,expectedRevision:4}),e=>e.code==='already-exists');
- console.log('Catálogo backend simulado: travas, autorização, colisões, concorrência, auditoria e merge atômico OK');
+ console.log('Catálogo backend simulado: autorização, concorrência e bloqueio incondicional de merge incompleto OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

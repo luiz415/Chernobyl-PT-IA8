@@ -59,6 +59,36 @@ function append(state: ServerRegistry, servers: RegistryServer[], event: Registr
   return {revision: state.revision + 1, servers, events: [...state.events, event]};
 }
 
+/** Verifica o catálogo inteiro antes de usá-lo para planejar migrações. */
+export function assertRegistryIdentityIntegrity(state: ServerRegistry): void {
+  if (!state || !Array.isArray(state.servers)) throw new Error("Catálogo inválido.");
+  const ids = new Map<string, RegistryServer>(), names = new Map<string, string>();
+  for (const server of state.servers) {
+    if (!server || typeof server !== "object") throw new Error("Servidor inválido.");
+    validateId(server.id);
+    if (ids.has(server.id)) throw new Error("ID duplicado.");
+    ids.set(server.id, server);
+    if (!Array.isArray(server.aliases) || !(server.successorId === null || typeof server.successorId === "string")) throw new Error("Servidor inválido.");
+    for (const label of [server.name, ...server.aliases]) {
+      const key = registryNameKey(cleanName(label));
+      const owner = names.get(key);
+      if (owner !== undefined && owner !== server.id) throw new Error("Nome ou alias ambíguo.");
+      names.set(key, server.id);
+    }
+  }
+  for (const server of state.servers) {
+    const seen = new Set<string>();
+    let current = server;
+    while (current.successorId !== null) {
+      if (seen.has(current.id)) throw new Error("Ciclo de servidores.");
+      seen.add(current.id);
+      const next = ids.get(current.successorId);
+      if (!next) throw new Error("Sucessor não encontrado.");
+      current = next;
+    }
+  }
+}
+
 /** Preserva a identidade original; resolve separadamente o servidor atual. */
 export function resolveRegistryName(state: ServerRegistry, value: string): {original: RegistryServer; current: RegistryServer} | null {
   const key = registryNameKey(value);
