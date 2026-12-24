@@ -33,6 +33,8 @@ export const manageServerCatalog = onCall(async request => {
     // Mesmo com flags abertas, a publicação direta não migra personagens nem
     // protege contra clientes antigos. Bloquear até existir protocolo completo.
     assertMergeMigrationReady(command.kind);
+    // Uma operação em manutenção não pode competir com outro cadastro/edição.
+    if (meta.get("characterWriteFreeze") === true) throw new HttpsError("failed-precondition", "Outra operação de servidores está em andamento.");
     const currentRevision: unknown = meta.get("revision");
     if (typeof currentRevision !== "number" || !Number.isSafeInteger(currentRevision) || currentRevision < 0 || currentRevision >= Number.MAX_SAFE_INTEGER || currentRevision !== command.expectedRevision) throw new HttpsError("aborted", "Catálogo alterado. Atualize e tente novamente.");
     if (event.exists) throw new HttpsError("already-exists", "Operação já registrada. Atualize o catálogo.");

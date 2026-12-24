@@ -18,6 +18,9 @@ const cmd=(kind,rev,target,operationId)=>({kind,expectedRevision:rev,target,oper
  for(const uid of ['no','blocked']) await assert.rejects(call(uid,a),e=>e.code==='permission-denied');
  await assert.rejects(call('boss',a),e=>e.code==='failed-precondition');
  docs.get('serverCatalogMetadata/current').writeEnabled=true;
+ docs.get('serverCatalogMetadata/current').characterWriteFreeze=true;
+ await assert.rejects(call('boss',a),e=>e.code==='failed-precondition');assert.equal(docs.has('serverCatalog/s1'),false);
+ docs.get('serverCatalogMetadata/current').characterWriteFreeze=false;
  docs.set('serverItemLists/orphan',{serverId:'orphan',revision:1,items:[]});
  await assert.rejects(call('boss',cmd('create',0,server('orphan','Órfão'),'op_orphan')),e=>e.code==='already-exists');
  assert.equal(docs.has('serverCatalog/orphan'),false);
