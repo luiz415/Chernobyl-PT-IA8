@@ -77,3 +77,7 @@ O inventário dos arquivos alterados pela iniciativa está em `docs/inventario-i
 ## Proteção adicional de listas durante manutenção
 
 As duas Functions de escrita de listas (`saveServerItemList` e `saveServerItemLists`) agora leem `serverCatalogMetadata/current` na mesma transação e recusam escrita se o documento não existir ou `characterWriteFreeze` não for explicitamente `false`. A alteração fecha esse caminho específico do Admin SDK durante a trava e faz uma mudança concorrente do metadado participar da validação transacional. A inicialização atual cria a flag `false`; dados de catálogos preparatórios sem essa flag exigirão revisão antes de editar listas. Os testes associados são simulações, não provam regras ou concorrência no Firestore. As demais Functions, coleções, leituras, clientes offline, manutenção global, migração e integração financeira permanecem pendentes; o merge continua bloqueado.
+
+## Revisão de recibos e nomes ambíguos
+
+Na prévia de personagens, uma string igual ao nome do destino agora é reportada como `target-server-unverified`, sem presumir que o personagem já foi migrado: somente um recibo durável pode comprovar a origem. O worker isolado também verifica identidade, destino, alterações do recibo e estado atual dos personagens antes de aceitar a repetição de tarefa concluída. Se houver divergência, exige revisão e não sobrescreve. Essas verificações continuam limitadas ao worker experimental, sem inventário ou publicação, e foram testadas com mocks em memória; não tornam o merge operacional.

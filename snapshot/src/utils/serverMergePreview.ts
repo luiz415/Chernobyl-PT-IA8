@@ -11,7 +11,7 @@ export interface CharacterMigrationReceipt {
 }
 export interface CharacterMigrationReview {
   index: number;
-  reason: "invalid-character" | "missing-id" | "duplicate-id" | "missing-server" | "unknown-server";
+  reason: "invalid-character" | "missing-id" | "duplicate-id" | "missing-server" | "unknown-server" | "target-server-unverified";
 }
 export interface CharacterMigrationPreview<T> {
   characters: T[];
@@ -47,7 +47,9 @@ export function previewCharacterMerge<T>(registryBefore: ServerRegistry, sourceI
     if ((idCounts.get(id) || 0) !== 1) { review.push({index, reason:"duplicate-id"}); return character; }
     const oldServer = record.servidor;
     if (typeof oldServer !== "string" || !oldServer.trim()) { review.push({index, reason:"missing-server"}); return character; }
-    if (registryNameKey(oldServer) === registryNameKey(target.name)) return character;
+    // Encontrar o nome de destino não prova uma migração prévia: a string
+    // poderia existir antes do job. Só um recibo durável pode comprová-la.
+    if (registryNameKey(oldServer) === registryNameKey(target.name)) { review.push({index, reason:"target-server-unverified"}); return character; }
     const resolution = resolveRegistryName(registryBefore, oldServer);
     if (!resolution) { review.push({index, reason:"unknown-server"}); return character; }
     if (!sources.has(resolution.current.id)) return character;

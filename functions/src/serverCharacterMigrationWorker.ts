@@ -47,17 +47,28 @@ export async function executeCharacterMigrationTask(db: Firestore, jobId: string
     if (!jobSnap.exists || !taskSnap.exists) throw new Error("Job ou tarefa inexistente.");
     const job = object(jobSnap.data()), task = object(taskSnap.data());
     if (job.state !== "running" || !serverId(job.targetServerId) || !text(job.targetName) || !Array.isArray(job.sourceIds) || job.sourceIds.length < 2 || job.sourceIds.length > 20 || !job.sourceIds.every(serverId) || new Set(job.sourceIds).size !== job.sourceIds.length || job.sourceIds.includes(job.targetServerId)) throw new Error("Job inválido ou inativo.");
-    if (task.state === "done") {
-      if (!receiptSnap.exists || receiptSnap.get("taskId") !== taskId || receiptSnap.get("jobId") !== jobId) throw new Error("Recibo inconsistente.");
-      return "already-applied";
-    }
-    if (task.state !== "pending" || receiptSnap.exists || (task.collection !== "userCharacters" && task.collection !== "sharedCharacters") || !pathId(task.documentId)) throw new Error("Tarefa inconsistente.");
+    if ((task.state !== "pending" && task.state !== "done") || (task.collection !== "userCharacters" && task.collection !== "sharedCharacters") || !pathId(task.documentId)) throw new Error("Tarefa inconsistente.");
     const changes = parseChanges(task.changes, new Set(job.sourceIds as string[]));
     const ref = db.doc(`${task.collection}/${task.documentId}`);
     const snapshot = await tx.get(ref);
     if (!snapshot.exists) throw new Error("Documento de personagens ausente.");
     const characters = snapshot.get("characters");
     if (!Array.isArray(characters)) throw new Error("Array de personagens inválido.");
+    if (task.state === "pending" && receiptSnap.exists) throw new Error("Recibo inconsistente.");
+    if (task.state === "done") {
+      const saved = receiptSnap.exists ? receiptSnap.data() : undefined;
+      if (!saved || saved.taskId !== taskId || saved.jobId !== jobId || saved.collection !== task.collection || saved.documentId !== task.documentId || saved.targetServerId !== job.targetServerId || saved.targetName !== job.targetName) throw new Error("Recibo inconsistente.");
+      const received = parseChanges(saved.changes, new Set(job.sourceIds as string[]));
+      if (received.length !== changes.length || changes.some((change,index) => {
+        const previous = received[index];
+        return previous.characterId !== change.characterId || previous.oldServer !== change.oldServer || previous.originalServerId !== change.originalServerId || previous.previousCurrentServerId !== change.previousCurrentServerId;
+      })) throw new Error("Recibo inconsistente.");
+      for (const change of changes) {
+        const matches = characters.filter((value:unknown) => value && typeof value === "object" && !Array.isArray(value) && (value as Record<string,unknown>).id === change.characterId);
+        if (matches.length !== 1 || matches[0].servidor !== job.targetName) throw new Error("Personagem alterado após migração; revisão necessária.");
+      }
+      return "already-applied";
+    }
     const byId = new Map<string,number[]>();
     characters.forEach((value:unknown, index:number) => {
       if (!value || typeof value !== "object" || Array.isArray(value)) return;
