@@ -45,9 +45,11 @@ export async function beginCharacterMergeTest(db:Firestore, actorUid:string, raw
     const [itemServer,itemList] = await Promise.all([tx.get(db.doc(`serverCatalog/${command.itemSourceId}`)),tx.get(db.doc(`serverItemLists/${command.itemSourceId}`))]);
     if (!itemServer.exists || itemServer.get("id")!==command.itemSourceId || itemServer.get("active")!==true || itemServer.get("successorId")!==null || !itemList.exists || itemList.get("serverId")!==command.itemSourceId || itemList.get("revision")!==command.itemSourceRevision) throw new Error("Lista de origem inválida ou alterada.");
     parseServerListEdit({serverId:command.itemSourceId,expectedRevision:command.itemSourceRevision,items:itemList.get("items")});
+    const epoch = meta.get("characterCatalogEpoch");
+    if (meta.get("characterEpochRequired") === true && (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1 || epoch >= Number.MAX_SAFE_INTEGER)) throw new Error("Geração de personagens inválida.");
     const now=FieldValue.serverTimestamp();
     tx.create(jobRef,{state:"planning",actorUid,command,targetServerId:command.target.id,targetName:command.target.name,sourceIds:command.sourceIds,createdAt:now});
-    tx.update(metaRef,{characterWriteFreeze:true,characterWriteFreezeJobId:command.operationId,updatedAt:now});
+    tx.update(metaRef,{characterWriteFreeze:true,characterWriteFreezeJobId:command.operationId,updatedAt:now,...(meta.get("characterEpochRequired") === true ? {characterCatalogEpoch:epoch + 1} : {})});
     return "started";
   });
 }

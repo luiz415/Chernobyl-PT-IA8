@@ -1,3 +1,5 @@
+import { getDocFromServer } from "firebase/firestore";
+import { parseCharacterCatalogEpoch, stampCharacterCatalogEpoch, type CharacterCatalogEpoch } from "./utils/characterCatalogEpoch";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Swords, History as HistoryIcon, BarChart3, StickyNote,
@@ -304,6 +306,18 @@ function normalizeBazaarCharacterNameForCompare(value: string): string {
 
 export default function App() {
   const { currentUser, userProfile, loading: authLoading, signOut: handleSignOut, allUsers, isSimulation, isUserIdle, isIdleMode, isIdleRestoring, acceptedFriendUids, pendingFriendsCount, updateUserProfile } = useAuth();
+  // Fixada antes da hidratação; nunca atualizar enquanto o estado antigo está aberto.
+  const characterCatalogEpochRef = useRef<CharacterCatalogEpoch | null>(null);
+  const characterCatalogHydratedUidRef = useRef<string | null>(null);
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+  function stampCharacterWrite<T extends Record<string,unknown>>(payload:T, uid:string):T {
+    const epoch=characterCatalogEpochRef.current;
+    if (!epoch || epoch.uid!==uid) return payload;
+    if (characterCatalogHydratedUidRef.current !== uid) throw new Error("Aguarde a leitura atual dos personagens antes de gravar.");
+    if (!globalThis.crypto?.randomUUID) throw new Error("Identificador de gravação indisponível; recarregue o aplicativo.");
+    return stampCharacterCatalogEpoch(payload,epoch,uid,globalThis.crypto.randomUUID());
+  }
+
   // A base global dos modais precisa do espaço físico realmente ocupado pelas
   // barras da aplicação. As variáveis são publicadas no <html>, cobrindo também
   // os modais que usam Portal fora desta árvore React.
@@ -1824,7 +1838,7 @@ export default function App() {
   // SYNC SHARED CHARACTERS - Observar data.characters e sincronizar com Firestore em documento agregado por usuário
   const lastSavedSharedCharsRef = useRef<string>("");
   useEffect(() => {
-    if (!currentUser?.uid || !userProfile || userProfile.status !== "aprovado" || isSimulation || !db || !hydrated) return;
+    if (!currentUser?.uid || !userProfile || userProfile.status !== "aprovado" || isSimulation || !db || !hydrated || !cloudHydrated) return;
 
     // O documento sharedCharacters/{uid} deve conter apenas personagens com: shared === true && !vendido
     // PRIVACIDADE (itens do Bazaar): `bazaarItems` é dado EXCLUSIVO do Boss
@@ -1866,7 +1880,7 @@ export default function App() {
           characters: charactersToShare,
           updatedAt: Date.now()
         };
-        const cleanPayload = JSON.parse(JSON.stringify(payload));
+        const cleanPayload = stampCharacterWrite(JSON.parse(JSON.stringify(payload)), currentUser.uid);
         try {
           await updateDoc(doc(db, "sharedCharacters", currentUser.uid), cleanPayload);
         } catch {
@@ -1885,7 +1899,7 @@ export default function App() {
       }
     }
     updateSharedDoc();
-  }, [data.characters, currentUser, userProfile, displayUserName, isSimulation, hydrated]);
+  }, [data.characters, currentUser, userProfile, displayUserName, isSimulation, hydrated, cloudHydrated]);
 
   // ============================================================================
   // PROBABLE MARKERS — Escrita ao concluir Quest (Fluxo 1)
@@ -3092,7 +3106,6 @@ export default function App() {
     configureAutoSave();
   }
 
-  const [cloudHydrated, setCloudHydrated] = useState(false);
   const wasCloudHydratedRef = useRef(false);
 
   useEffect(() => {
@@ -3119,9 +3132,21 @@ export default function App() {
     async function fetchUserCharacters() {
       try {
         setIsSyncing(true);
+        // Ler a geração do servidor antes da lista: uma alteração posterior
+        // invalida esta sessão nas regras, sem reenviar estado anterior ao merge.
+        characterCatalogEpochRef.current = null;
+        characterCatalogHydratedUidRef.current = null;
+        try {
+          const metadata = await getDocFromServer(doc(db, "serverCatalogMetadata", "current"));
+          if (!isMounted) return;
+          characterCatalogEpochRef.current = metadata.exists() ? parseCharacterCatalogEpoch(currentUser.uid, metadata.data()) : null;
+        } catch { /* regras futuras recusam gravação sem geração; não inventar valor */ }
         const docRef = doc(db, "userCharacters", currentUser.uid);
-        const snap = await getDoc(docRef);
+        // Uma geração nova nunca pode ser associada a um snapshot em cache.
+        const snap = characterCatalogEpochRef.current ? await getDocFromServer(docRef) : await getDoc(docRef);
         if (!isMounted) return;
+        if (characterCatalogEpochRef.current && (!snap.exists() || !Array.isArray(snap.data()?.characters))) throw new Error("Lista de personagens remota ausente ou inválida; revisão necessária.");
+        characterCatalogHydratedUidRef.current = currentUser.uid;
         if (snap.exists()) {
           const docData = snap.data();
           if (Array.isArray(docData?.characters)) {
@@ -3152,6 +3177,7 @@ export default function App() {
           }
         } catch {}
       } catch (err) {
+        if (isMounted) { characterCatalogEpochRef.current = null; characterCatalogHydratedUidRef.current = null; }
         console.error("Erro ao carregar userCharacters do Firestore:", err);
       } finally {
         if (isMounted) {
@@ -3288,12 +3314,12 @@ export default function App() {
     try {
       const writeVersion = ++userCharactersWriteVersionRef.current;
       setIsSyncing(true);
-      const payload = JSON.parse(JSON.stringify({
+      const payload = stampCharacterWrite(JSON.parse(JSON.stringify({
         ownerUid: currentUser.uid,
         ownerName: displayUserName,
         characters,
         updatedAt: Date.now(),
-      }));
+      })), currentUser.uid);
       await setDoc(doc(db, "userCharacters", currentUser.uid), payload);
       if (writeVersion === userCharactersWriteVersionRef.current) {
         lastSavedUserCharsRef.current = JSON.stringify(characters);
@@ -3329,7 +3355,7 @@ export default function App() {
           characters: data.characters,
           updatedAt: Date.now()
         };
-        await setDoc(doc(db, "userCharacters", currentUser.uid), JSON.parse(JSON.stringify(payload)));
+        await setDoc(doc(db, "userCharacters", currentUser.uid), stampCharacterWrite(JSON.parse(JSON.stringify(payload)), currentUser.uid));
         if (scheduledWriteVersion === userCharactersWriteVersionRef.current) {
           lastSavedUserCharsRef.current = charsJSON;
         }
@@ -4698,7 +4724,7 @@ export default function App() {
         characters: updatedChars,
         updatedAt: Date.now(),
       }));
-      await setDoc(doc(db, "userCharacters", currentUser.uid), cleanUserCharactersPayload);
+      await setDoc(doc(db, "userCharacters", currentUser.uid), stampCharacterWrite(cleanUserCharactersPayload, currentUser.uid));
 
       return true;
     } catch (err) {

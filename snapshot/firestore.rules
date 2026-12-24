@@ -56,6 +56,25 @@ service cloud.firestore {
       return !exists(/databases/$(database)/documents/serverCatalogMetadata/current)
         || get(/databases/$(database)/documents/serverCatalogMetadata/current).data.get('characterWriteFreeze', false) == false;
     }
+    // O corte é opt-in e deve ser ativado somente com todos os clientes novos.
+    // A geração capturada na hidratação deve permanecer fixa até recarregar.
+    function characterEpochRequired() {
+      return exists(/databases/$(database)/documents/serverCatalogMetadata/current)
+        && get(/databases/$(database)/documents/serverCatalogMetadata/current).data.get('characterEpochRequired', false) != false;
+    }
+    function validCharacterEpoch() {
+      return !characterEpochRequired()
+        || (request.resource.data.get('characterCatalogEpoch', 0) is int
+          && request.resource.data.characterCatalogEpoch > 0
+          && request.resource.data.characterCatalogEpoch == get(/databases/$(database)/documents/serverCatalogMetadata/current).data.get('characterCatalogEpoch', 0)
+          && request.resource.data.get('catalogWriteNonce', '') is string
+          && request.resource.data.catalogWriteNonce.size() > 0
+          && request.resource.data.catalogWriteNonce.size() <= 128);
+    }
+    function validCharacterEpochUpdate() {
+      return !characterEpochRequired()
+        || (validCharacterEpoch() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['catalogWriteNonce']));
+    }
     match /settings/{doc} {
       allow read, write: if isAuth();
     }
@@ -244,10 +263,11 @@ service cloud.firestore {
     }
     match /sharedCharacters/{charId} {
       allow read: if isAuth() && isApproved();
-      allow create, update, delete: if isAuth()
-        && isApproved()
-        && characterWritesOpen()
-        && request.auth.uid == charId;
+      allow create: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == charId
+        && (!request.resource.data.keys().hasAny(['characters']) || validCharacterEpoch());
+      allow update: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == charId
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['characters']) || validCharacterEpochUpdate());
+      allow delete: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == charId && !characterEpochRequired();
       allow update: if isAuth()
         && isApproved()
         && characterWritesOpen()
@@ -609,7 +629,9 @@ service cloud.firestore {
     }
     match /userCharacters/{userId} {
       allow read: if isAuth() && isApproved() && request.auth.uid == userId;
-      allow write: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == userId;
+      allow create: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == userId && validCharacterEpoch();
+      allow update: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == userId && validCharacterEpochUpdate();
+      allow delete: if isAuth() && isApproved() && characterWritesOpen() && request.auth.uid == userId && !characterEpochRequired();
     }
     function isActiveVip() {
       return isAuth()
