@@ -47,6 +47,7 @@ export async function executeCharacterMigrationTask(db: Firestore, jobId: string
     if (!jobSnap.exists || !taskSnap.exists) throw new Error("Job ou tarefa inexistente.");
     const job = object(jobSnap.data()), task = object(taskSnap.data());
     if (job.state !== "running" || !serverId(job.targetServerId) || !text(job.targetName) || !Array.isArray(job.sourceIds) || job.sourceIds.length < 2 || job.sourceIds.length > 20 || !job.sourceIds.every(serverId) || new Set(job.sourceIds).size !== job.sourceIds.length || job.sourceIds.includes(job.targetServerId)) throw new Error("Job inválido ou inativo.");
+    if (typeof job.inventoryTasks !== "number" || !Number.isSafeInteger(job.inventoryTasks) || job.inventoryTasks < 0 || typeof job.completedTasks !== "number" || !Number.isSafeInteger(job.completedTasks) || job.completedTasks < 0 || job.completedTasks > job.inventoryTasks) throw new Error("Contadores do job inválidos.");
     if ((task.state !== "pending" && task.state !== "done") || (task.collection !== "userCharacters" && task.collection !== "sharedCharacters") || !pathId(task.documentId)) throw new Error("Tarefa inconsistente.");
     const changes = parseChanges(task.changes, new Set(job.sourceIds as string[]));
     const ref = db.doc(`${task.collection}/${task.documentId}`);
@@ -69,6 +70,7 @@ export async function executeCharacterMigrationTask(db: Firestore, jobId: string
       }
       return "already-applied";
     }
+    if (job.completedTasks >= job.inventoryTasks) throw new Error("Quantidade de tarefas inconsistente.");
     const byId = new Map<string,number[]>();
     characters.forEach((value:unknown, index:number) => {
       if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -86,6 +88,7 @@ export async function executeCharacterMigrationTask(db: Firestore, jobId: string
     tx.update(ref,{characters:next});
     tx.create(receiptRef,{jobId,taskId,collection:task.collection,documentId:task.documentId,targetServerId:job.targetServerId,targetName:job.targetName,changes,createdAt:FieldValue.serverTimestamp()});
     tx.update(taskRef,{state:"done",completedAt:FieldValue.serverTimestamp()});
+    tx.update(jobRef,{completedTasks:job.completedTasks+1,updatedAt:FieldValue.serverTimestamp()});
     return "applied";
   });
 }

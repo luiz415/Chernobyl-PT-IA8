@@ -22,13 +22,13 @@ export async function inventoryCharacterPage(db:Firestore, jobId:string):Promise
     const phase:unknown=job.get("inventoryPhase")??"userCharacters",cursor:unknown=job.get("inventoryCursor")??null;
     if(phase!=="userCharacters" && phase!=="sharedCharacters" && phase!=="complete")throw new Error("Checkpoint inválido.");
     if(!(cursor===null || typeof cursor==="string" && cursor.length>0 && !cursor.includes("/")))throw new Error("Cursor inválido.");
-    const processed:unknown=job.get("inventoryProcessed")??0,reviews:unknown=job.get("inventoryReviews")??0;
-    if(typeof processed!=="number" || !Number.isSafeInteger(processed) || processed<0 || typeof reviews!=="number" || !Number.isSafeInteger(reviews) || reviews<0)throw new Error("Contadores inválidos.");
+    const processed:unknown=job.get("inventoryProcessed")??0,reviews:unknown=job.get("inventoryReviews")??0,taskCount:unknown=job.get("inventoryTasks")??0;
+    if(typeof processed!=="number" || !Number.isSafeInteger(processed) || processed<0 || typeof reviews!=="number" || !Number.isSafeInteger(reviews) || reviews<0 || typeof taskCount!=="number" || !Number.isSafeInteger(taskCount) || taskCount<0)throw new Error("Contadores inválidos.");
     if(phase==="complete")return {phase,processed,reviews};
     let query=db.collection(phase).orderBy(FieldPath.documentId()).limit(25);
     if(cursor!==null)query=query.startAfter(cursor);
     const page=await tx.get(query);
-    let addedReviews=0;
+    let addedReviews=0, addedTasks=0;
     for(const snapshot of page.docs) {
       const id=createHash("sha256").update(`${phase}/${snapshot.id}`).digest("hex");
       const data=snapshot.data();
@@ -40,6 +40,7 @@ export async function inventoryCharacterPage(db:Firestore, jobId:string):Promise
         addedReviews++;
         tx.create(db.doc(`serverMergeJobs/${jobId}/reviews/${id}`),{collection:phase,documentId:snapshot.id,issues:planned.review.slice(0,100),issueCount:planned.review.length});
       } else if(planned.changes.length) {
+        addedTasks++;
         tx.create(db.doc(`serverMergeJobs/${jobId}/tasks/${id}`),{state:"pending",collection:phase,documentId:snapshot.id,changes:planned.changes});
       }
     }
@@ -47,7 +48,7 @@ export async function inventoryCharacterPage(db:Firestore, jobId:string):Promise
     const nextPhase=page.size<25 ? phase==="userCharacters"?"sharedCharacters":"complete" : phase;
     const nextCursor=nextPhase===phase ? page.docs[page.docs.length-1].id : null;
     const result={phase:nextPhase,processed:processed+page.size,reviews:reviews+addedReviews};
-    tx.update(jobRef,{inventoryPhase:nextPhase,inventoryCursor:nextCursor,inventoryProcessed:result.processed,inventoryReviews:result.reviews,inventoryUpdatedAt:FieldValue.serverTimestamp()});
+    tx.update(jobRef,{inventoryPhase:nextPhase,inventoryCursor:nextCursor,inventoryProcessed:result.processed,inventoryReviews:result.reviews,inventoryTasks:taskCount+addedTasks,inventoryUpdatedAt:FieldValue.serverTimestamp()});
     return result;
   });
 }

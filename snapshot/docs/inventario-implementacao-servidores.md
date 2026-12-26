@@ -51,3 +51,6 @@ Lista comparada com `31ca2a1` (antes das mudanças de servidores), sem repetir a
 - `functions/src/serverMigrationInventory.ts`
 - `functions/src/serverMigrationInventoryCore.ts`
 - `tools/server-registry-tests/migration-inventory.test.cjs`
+
+- `functions/src/serverMigrationPhases.ts`
+- `functions/src/serverMigrationVerify.ts`
