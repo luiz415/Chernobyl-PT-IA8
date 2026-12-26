@@ -12,6 +12,7 @@ const command={kind:'merge',operationId:'job',expectedRevision:1,target:{id:'z',
 const {startInventoriedMigration:start,markMigrationForVerification:verify}=load('functions/src/serverMigrationPhases.ts',{'firebase-admin/firestore':{FieldValue:{serverTimestamp:()=> 'TIME'}},'./serverCatalogCore.js':core});
 const {executeCharacterMigrationTask:execute}=load('functions/src/serverCharacterMigrationWorker.ts',{'firebase-admin/firestore':{FieldValue:{serverTimestamp:()=> 'TIME'}}});
 const {verifyCharacterMigrationPage:verifyPage}=load('functions/src/serverMigrationVerify.ts',{'firebase-admin/firestore':{FieldPath:{documentId:()=> '__name__'},FieldValue:{serverTimestamp:()=> 'TIME'}},'./serverCatalogCore.js':core});
+const {rescanCharacterMigrationPage:rescan}=load('functions/src/serverMigrationRescan.ts',{'firebase-admin/firestore':{FieldPath:{documentId:()=> '__name__'},FieldValue:{serverTimestamp:()=> 'TIME'}},'./serverCatalogCore.js':core,'./serverMigrationInventoryCore.js':plan});
 let docs=new Map([['serverCatalogMetadata/current',{characterWriteFreeze:true,characterWriteFreezeJobId:'job',revision:1}],['serverMergeJobs/job',{state:'planning',command,sourceIds:['a','b'],targetServerId:'z',targetName:'Novo'}],['serverItemLists/a',{serverId:'a',revision:1,items:[]}],...servers.map(s=>['serverCatalog/'+s.id,s]),['sharedCharacters/u',{characters:[{id:'x',servidor:'sem definição'}]}],['appSettings/global',{serverCoinRates:{a:3,b:4}}]]);
 for(let i=0;i<27;i++)docs.set('userCharacters/u'+String(i).padStart(2,'0'),{characters:[{id:'c'+i,servidor:i===0?'Alpha':'Outro',auctionId:'auction-'+i}]});
 let chain=Promise.resolve(),fail=false;
@@ -32,7 +33,15 @@ assert.equal(await execute(db,'job',taskId),'applied');assert.equal(await execut
 assert.equal(await verify(db,'job'),'verification');assert.equal(await verify(db,'job'),'already-verifying');
 const receiptKey=taskKey.replace('/tasks/','/receipts/');docs.get(receiptKey).targetServerId='wrong';await assert.rejects(verifyPage(db,'job'),/Recibo/);assert.equal(docs.get('serverMergeJobs/job').verifiedTasks,undefined);docs.get(receiptKey).targetServerId='z';
 const preverify=structuredClone([...docs]);fail=true;await assert.rejects(verifyPage(db,'job'),/interruption/);assert.deepEqual([...docs],preverify);assert.deepEqual(await verifyPage(db,'job'),{verified:1,finished:true});assert.deepEqual(await verifyPage(db,'job'),{verified:1,finished:true});
+// Um novo personagem com destino não possui recibo e não pode passar na reconciliação.
+docs.get('userCharacters/u01').characters.push({id:'new',servidor:'Novo'});await assert.rejects(rescan(db,'job'),/sem tarefa/);assert.equal(docs.get('serverMergeJobs/job').rescanProcessed,undefined);docs.get('userCharacters/u01').characters.pop();
+fail=true;await assert.rejects(rescan(db,'job'),/interruption/);assert.equal(docs.get('serverMergeJobs/job').rescanProcessed,undefined);
+assert.deepEqual(await rescan(db,'job'),{phase:'userCharacters',processed:20});assert.deepEqual(await rescan(db,'job'),{phase:'sharedCharacters',processed:27});assert.deepEqual(await rescan(db,'job'),{phase:'complete',processed:28});assert.deepEqual(await rescan(db,'job'),{phase:'complete',processed:28});
 assert.equal(docs.get('userCharacters/u00').characters[0].servidor,'Novo');assert.equal(docs.get('userCharacters/u00').characters[0].auctionId,'auction-0');assert.equal(docs.get('serverCatalogMetadata/current').characterWriteFreeze,true);assert.equal(docs.has('serverCatalog/z'),false);
 
+// Inventário vazio deve poder avançar sem tarefa, mas ainda permanece bloqueado.
+docs=new Map(before);for(const k of [...docs.keys()])if(k.startsWith('userCharacters/')||k.startsWith('sharedCharacters/'))docs.delete(k);
+assert.deepEqual(await inventory(db,'job'),{phase:'sharedCharacters',processed:0,reviews:0});assert.deepEqual(await inventory(db,'job'),{phase:'complete',processed:0,reviews:0});
+assert.equal(await start(db,'job'),'started');assert.equal(await verify(db,'job'),'verification');assert.deepEqual(await verifyPage(db,'job'),{verified:0,finished:true});assert.deepEqual(await rescan(db,'job'),{phase:'sharedCharacters',processed:0});assert.deepEqual(await rescan(db,'job'),{phase:'complete',processed:0});assert.equal(docs.get('serverCatalogMetadata/current').characterWriteFreeze,true);
 console.log('Inventário de personagens: paginação, checkpoint, retomada e revisão simulados OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

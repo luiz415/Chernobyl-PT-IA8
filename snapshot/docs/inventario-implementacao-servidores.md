@@ -54,3 +54,4 @@ Lista comparada com `31ca2a1` (antes das mudanças de servidores), sem repetir a
 
 - `functions/src/serverMigrationPhases.ts`
 - `functions/src/serverMigrationVerify.ts`
+- `functions/src/serverMigrationRescan.ts` — segunda varredura isolada das duas coleções de personagens; não substitui bloqueio global nem verificação das demais referências.

@@ -15,10 +15,10 @@ export async function startInventoriedMigration(db:Firestore,jobId:string):Promi
     const command=parseCatalogCommand(job.get("command"));
     if(command.kind!=="merge" || command.operationId!==jobId || meta.get("revision")!==command.expectedRevision)throw new Error("Catálogo alterado.");
     if(job.get("state")==="running")return "already-started";
-    if(job.get("state")!=="planning" || job.get("inventoryPhase")!=="complete" || job.get("inventoryCursor")!==null || job.get("inventoryReviews")!==0 || !review.empty || !count(job.get("inventoryTasks")) || !count(job.get("inventoryProcessed")))throw new Error("Inventário incompleto ou com revisões.");
+    if(job.get("state")!=="planning" || job.get("inventoryPhase")!=="complete" || job.get("inventoryCursor")!==null || job.get("inventoryReviews")!==0 || !review.empty || !count(job.get("inventoryTasks")??0) || !count(job.get("inventoryProcessed")))throw new Error("Inventário incompleto ou com revisões.");
     const list=await tx.get(db.doc(`serverItemLists/${command.itemSourceId}`));
     if(!list.exists || list.get("serverId")!==command.itemSourceId || list.get("revision")!==command.itemSourceRevision)throw new Error("Lista de origem alterada.");
-    tx.update(jobRef,{state:"running",completedTasks:0,startedAt:FieldValue.serverTimestamp()});
+    tx.update(jobRef,{state:"running",inventoryTasks:job.get("inventoryTasks")??0,completedTasks:0,startedAt:FieldValue.serverTimestamp()});
     return "started";
   });
 }
