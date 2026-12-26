@@ -47,3 +47,7 @@ Lista comparada com `31ca2a1` (antes das mudanças de servidores), sem repetir a
 - `tools/server-registry-tests/remote-list-service.test.cjs`
 - `tools/server-registry-tests/telegram-display.test.cjs`
 - `docs/inventario-implementacao-servidores.md`
+
+- `functions/src/serverMigrationInventory.ts`
+- `functions/src/serverMigrationInventoryCore.ts`
+- `tools/server-registry-tests/migration-inventory.test.cjs`
